@@ -112,6 +112,14 @@ static void application_init(retro_app_t *app)
     rg_storage_mkdir(app->paths.saves);
     rg_storage_mkdir(app->paths.roms);
 
+    // Chess has no roms, this file gives it an entry to launch, resume or bookmark like any other game
+    if (strcmp(app->short_name, "chess") == 0)
+    {
+        const char *entry = RG_BASE_PATH_ROMS "/chess/Chess.chess";
+        if (!rg_storage_exists(entry))
+            rg_storage_write_file(entry, "Retro-Go Chess\n", 15, 0);
+    }
+
     rg_storage_scandir(app->paths.roms, scan_folder_cb, app, RG_SCANDIR_RECURSIVE);
     rg_storage_scandir(app->paths.saves, scan_saves_cb, app, RG_SCANDIR_RECURSIVE);
     // rg_storage_scandir(app->paths.covers, scan_folder_cb3, app, RG_SCANDIR_RECURSIVE);
@@ -706,6 +714,7 @@ void applications_init(void)
     // application("Neo Geo Pocket Color", "ngp", "ngp ngc zip", "ngpocket-go", 0);
     application("DOOM", "doom", "wad zip", "prboom-go", 0);
     application("MSX", "msx", "rom mx1 mx2 dsk", "fmsx", 0);
+    application("Chess", "chess", "chess", "chess", 0);
 
     // Special app to bootstrap native esp32 binaries from the SD card
     // application("Bootstrap", "apps", "bin elf", "bootstrap", 0);

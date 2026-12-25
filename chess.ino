@@ -262,6 +262,7 @@ void drawBitmap(int16_t x, int16_t y,
   }
 }
 //****************************
+#ifndef RETRO_GO
 uint8_t music[1000]; 
 void tone_volume(uint16_t frequency, uint32_t duration) { 
   float interval=0.001257*float(frequency);  
@@ -280,9 +281,12 @@ void tone_volume(uint16_t frequency, uint32_t duration) {
    remains-=200;
   } 
 }
+#endif
 //****************************
 void beep(int leng) {
+#ifndef RETRO_GO
   if (sound) M5.Speaker.setVolume(1); else M5.Speaker.setVolume(0);            
+#endif
   tone_volume(1000,leng); 
 }  
 //****************************
@@ -351,7 +355,11 @@ void setup() {
   M5.Lcd.setTextSize(1);  
   M5.Lcd.setCursor(100,95); M5.Lcd.print("urusovsv@gmail.com");
   M5.Lcd.setCursor(85,110); M5.Lcd.print("version 1.0, engine 1.4");
+#ifdef RETRO_GO
+  M5.Lcd.setCursor(92,220); M5.Lcd.print("press any key to start");
+#else
   M5.Lcd.setCursor(80,220); M5.Lcd.print("press any key to READ this");
+#endif
   M5.Lcd.setTextColor(CWHITEFIG);
   M5.Lcd.setTextSize(1);  
   M5.Lcd.setCursor(70,145); M5.Lcd.print("D-pad  move the cursor");
@@ -359,10 +367,14 @@ void setup() {
   M5.Lcd.setCursor(70,175); M5.Lcd.print("B      cancel");
   M5.Lcd.setCursor(70,190); M5.Lcd.print("Start  menu");
   
+#ifdef RETRO_GO
+  if (retro_go_resuming()) return; //the saved game is drawn by the main loop
+#endif
   uint32_t tim=millis();
   while (millis()-tim<15000) { 
      M5.update();
     if (M5.BtnA.wasPressed()||M5.BtnB.wasPressed()||M5.BtnStart.wasPressed()) {
+#ifndef RETRO_GO
       beep(100);
       M5.Lcd.fillRect(75,220,180,12,CBLACK);    
       M5.Lcd.setTextColor(CGRAY);
@@ -371,6 +383,7 @@ void setup() {
         M5.update();
         if (M5.BtnA.wasPressed()||M5.BtnB.wasPressed()||M5.BtnStart.wasPressed()) break;
       }
+#endif
       break;   
     }
   }
@@ -474,6 +487,9 @@ void load_moves() {
 //********************************** 
 //Reads the d-pad, which is a resistor ladder on two ADC pins
 signed char dpad_raw() {
+#ifdef RETRO_GO
+  return retro_go_dpad();
+#else
   int y=analogRead(DPAD_Y_PIN);
   if (y>DPAD_UP) return DUP;
   if (y>DPAD_DOWN) return DDOWN;
@@ -481,6 +497,7 @@ signed char dpad_raw() {
   if (x>DPAD_LEFT) return DLEFT;
   if (x>DPAD_RIGHT) return DRIGHT;
   return DNONE;
+#endif
 }
 //********************************** 
 //Debounced direction: reported once per press, then repeated while held
@@ -621,7 +638,11 @@ void board_input(signed char d) {
 }
 //********************************** 
 void menu_input(signed char d) {
+#ifdef RETRO_GO
+  int items=submenu?3:5; //no USB
+#else
   int items=submenu?4:5;
+#endif
   if (d==DUP||d==DLEFT) { menu--; if (menu<1) menu=items; show_menu(); }
   if (d==DDOWN||d==DRIGHT) { menu++; if (menu>items) menu=1; show_menu(); }
   if (M5.BtnA.wasPressed()) { menu_action(); return; }
@@ -664,6 +685,10 @@ void menu_action() {
        } break;
        case 2:  
         if (submenu) { //load game
+#ifdef RETRO_GO
+         retro_go_load();
+         return;
+#else
          short cur_step_=prefs.getShort("cur_step");
          short limit_=prefs.getShort("limit");
          //the current game is only replaced once the whole save has been read
@@ -711,6 +736,7 @@ void menu_action() {
          show_menu();                       
          initscreen();         
          return;       
+#endif
        } else { // 
         beep(100); 
         rotate=!rotate;                
@@ -720,6 +746,10 @@ void menu_action() {
        } break;  
        case 3: 
        if (submenu) { //save game
+#ifdef RETRO_GO
+         retro_go_save();
+         return;
+#else
          prefs.putShort("cur_step",cur_step);
          prefs.putShort("limit",limit);
          prefs.putBool("sound",sound);
@@ -747,6 +777,7 @@ void menu_action() {
         menu=0; 
         show_menu();                       
         return;         
+#endif
        } else { // Game 
         submenu=1; menu=1;
         show_menu();
@@ -1104,7 +1135,9 @@ uint16_t color=getColor(220,220,200);
   } 
   if (menu==4) M5.Lcd.setTextColor(CBLACK,CBLUE); else M5.Lcd.setTextColor(color,CGRAY2);   
   if (submenu) {
+#ifndef RETRO_GO
     M5.Lcd.setCursor(242,229); M5.Lcd.print(" USB FEN "); 
+#endif
   } else {    
    M5.Lcd.setCursor(242,216); M5.Lcd.print(" Level "); 
    switch (limit) {
