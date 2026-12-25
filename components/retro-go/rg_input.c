@@ -136,6 +136,10 @@ static inline uint32_t gamepad_read(void)
     if (state == (RG_KEY_START|RG_KEY_SELECT))
         state = RG_KEY_MENU;
 #endif
+#ifdef RG_GAMEPAD_OPTION_COMBO
+    if (state == RG_GAMEPAD_OPTION_COMBO)
+        state = RG_KEY_OPTION;
+#endif
 #ifdef RG_GAMEPAD_MENU_COMBO
     if (state == RG_GAMEPAD_MENU_COMBO)
         state = RG_KEY_MENU;
