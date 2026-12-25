@@ -8,6 +8,15 @@
 
 Preferences prefs;
 
+//Retro-ESP32 d-pad, same pins and thresholds as components/retro-go/targets/retro-esp32.h
+#define DPAD_X_PIN 34 //ADC1_CHANNEL_6
+#define DPAD_Y_PIN 35 //ADC1_CHANNEL_7
+#define DPAD_UP    2052
+#define DPAD_DOWN  1400
+#define DPAD_LEFT  2068
+#define DPAD_RIGHT 1400
+enum { DNONE, DUP, DDOWN, DLEFT, DRIGHT };
+
 uint16_t CBLACK,CBLUE,CRED,CGREEN,CCYAN,CMAGENTA,CYELLOW,CWHITE,CGRAY,CDARK,CGRAY2,CBLACKF,CWHITEF,CWHITEFIG,CBLACKFIG,CBLACKCONT;
 
 int cycle=0; // 
@@ -82,14 +91,13 @@ const long limits[3]={4,15,60};
 //                     0  1  2
 step_type steps[MAXSTEPS]; //  
 step_type cuts[MAXCUTS]; //  -
-step_type lastbest,lastanimatedgreen;
+step_type lastbest;
 int lastscore;
 int minbeta,maxalpha;
 int startweight;
 int cur_level; //   ()
 int start_var; //   , 1....
 int cur_var; //  , 1....
-int current_var; //     , 1....
 int cur_choice; //   
 boolean check_on_table; //  
 boolean isstatus;
@@ -99,7 +107,11 @@ signed char progress; //   0-100
 boolean only_action=false; // -  
 unsigned long starttime,endtime,limittime,quitime=0;             
 int menu=0; // 
-unsigned long lastpressed,lastpressedleft,lastpressedright,lastpressedany;
+unsigned long lastpressedany;
+int cursor_i=-1,cursor_j=0; //d-pad cursor column and row, -1 - not placed yet
+int sel_i=-1,sel_j=0; //selected piece, -1 - none
+boolean moveshown=false; //the opponent's last move is still framed
+int promotion=0; //move type being chosen for a promotion (4-7), 0 - none
 boolean submenu=0;
 boolean movesload=0;
 boolean isbeta=1;
@@ -341,15 +353,11 @@ void setup() {
   M5.Lcd.setCursor(85,110); M5.Lcd.print("version 1.0, engine 1.4");
   M5.Lcd.setCursor(80,220); M5.Lcd.print("press any key to READ this");
   M5.Lcd.setTextColor(CWHITEFIG);
-  M5.Lcd.drawRect(38,150,60,30,CGRAY);    
-  M5.Lcd.drawRect(130,150,60,30,CGRAY);    
-  M5.Lcd.drawRect(225,150,60,30,CGRAY);    
   M5.Lcd.setTextSize(1);  
-  M5.Lcd.setCursor(57,162); M5.Lcd.print("Left");
-  M5.Lcd.setCursor(143,162); M5.Lcd.print("Choice");
-  M5.Lcd.setCursor(240,162); M5.Lcd.print("Right");
-  M5.Lcd.setCursor(110,190); M5.Lcd.print("long press - menu");
-  M5.Lcd.setCursor(110,200); M5.Lcd.print("or exit from menu");
+  M5.Lcd.setCursor(70,145); M5.Lcd.print("D-pad  move the cursor");
+  M5.Lcd.setCursor(70,160); M5.Lcd.print("A      pick up / put down");
+  M5.Lcd.setCursor(70,175); M5.Lcd.print("B      cancel");
+  M5.Lcd.setCursor(70,190); M5.Lcd.print("Start  menu");
   
   uint32_t tim=millis();
   while (millis()-tim<15000) { 
@@ -456,95 +464,176 @@ void load_moves() {
  lastbest.fig1=0;
  steps[0].fig1=0; 
  load_variants(cur_step);    
- current_var=start_var;           
  int cv=cur_var; 
  hidden=true;
- uint32_t tim=millis();
  solve_step();
- if (millis()-tim<1000) delay(millis()-tim);
  cur_var=cv; 
  sort_variants(cur_step+21,cur_step+20+cur_var);      
  
 }
 //********************************** 
-void gui() {  
-   if (isstatus) {
-    if (millis()-quitime>1000) {
-     if (isstatus) show_status(); 
-     quitime=millis();
-    }    
-   }   
-   M5.update(); 
-   if (M5.BtnB.wasPressed()) 
-    if (lastpressed==0) lastpressed=millis();    // 
-   if (M5.BtnA.wasPressed()) 
-    if (lastpressedleft==0) lastpressedleft=millis();    // 
-   if (M5.BtnStart.wasPressed()) 
-    if (lastpressedright==0) lastpressedright=millis();    //    
-
-   lastpressedany=max(max(max(lastpressed,lastpressedleft),lastpressedright),lastpressedany);
-
-   if (!menu&&!isstatus&&rotate==cur_step%2) { // AI
-    if (millis()>lastpressedany+3000) {
-     delay(100);            
-     solving=true;     
-     Serial.println(F("\nAutostart solving!"));     
-     return;    
+//Reads the d-pad, which is a resistor ladder on two ADC pins
+signed char dpad_raw() {
+  int y=analogRead(DPAD_Y_PIN);
+  if (y>DPAD_UP) return DUP;
+  if (y>DPAD_DOWN) return DDOWN;
+  int x=analogRead(DPAD_X_PIN);
+  if (x>DPAD_LEFT) return DLEFT;
+  if (x>DPAD_RIGHT) return DRIGHT;
+  return DNONE;
+}
+//********************************** 
+//Debounced direction: reported once per press, then repeated while held
+signed char dpad_pressed() {
+static signed char last=DNONE,held=DNONE;
+static unsigned long changed=0,next=0;
+  signed char d=dpad_raw();
+  unsigned long now=millis();
+  if (d!=last) { last=d; changed=now; return DNONE; }
+  if (now-changed<15) return DNONE; //the reading passes through other directions on release
+  if (d!=held) { held=d; next=now+350; return d; }
+  if (d!=DNONE&&(long)(now-next)>=0) { next=now+130; return d; }
+  return DNONE;
+}
+//********************************** 
+//Finds a legal move, to_j=-1 matches any destination, type=-1 any type. Returns -1 if none
+int find_move(int from_i,int from_j,int to_i,int to_j,int type) {
+  for (int v=cur_step+21;v<cur_step+21+cur_var;v++)
+    if (steps[v].y1==from_i&&steps[v].x1==from_j&&
+        (to_j<0||(steps[v].y2==to_i&&steps[v].x2==to_j))&&
+        (type<0||steps[v].type==type)) return v;
+  return -1;
+}
+//********************************** 
+void draw_frame(int i,int j,uint16_t color,boolean thick) {
+  if (rotate) { i=7-i; j=7-j; }
+  M5.Lcd.drawRect(i*28+8,j*28+1,27,27,color);
+  if (thick) M5.Lcd.drawRect(i*28+9,j*28+2,25,25,color);
+}
+//********************************** 
+//Redraws a square with its cursor, selection and legal move marks
+void draw_square(int i,int j) {
+  show_fig(i,j);
+  if (sel_i>=0) {
+    if (i==sel_i&&j==sel_j) draw_frame(i,j,CYELLOW,true);
+     else if (find_move(sel_i,sel_j,i,j,-1)>=0) draw_frame(i,j,CGREEN,true);
+  }
+  if (i==cursor_i&&j==cursor_j) {
+    draw_frame(i,j,CCYAN,true);
+    if (sel_i>=0&&find_move(sel_i,sel_j,i,j,-1)>=0) { //keep a legal target recognizable under the cursor
+      int ii=i,jj=j;
+      if (rotate) { ii=7-i; jj=7-j; }
+      M5.Lcd.drawRect(ii*28+10,jj*28+3,23,23,CGREEN);
     }
-    float angle=3.1416-6.2832*(millis()-lastpressedany)/3000;
-    M5.Lcd.drawLine(308,175,308+9*sin(angle),175+9*cos(angle),CGRAY);   
-    delay(200);    
-   }
- 
-   if (!menu&&!isstatus&&rotate!=cur_step%2) {  //  
-     if (!movesload) {
-      load_moves();
-      movesload=1;
-      animate_step(cur_step-1,true); 
-     }            
-     animategreen_step(current_var,false);
-     delay(100);
-   }   
-   
-    if (M5.BtnB.isReleased()&&lastpressed) 
-      if (millis()-lastpressed>500) { //     
-         if (!isstatus) {
-          if (movesload) animategreen_step(current_var,true);
-          movesload=0;
-          lastpressed=0;     
-          beep(50);
-          if (menu==0) menu=1; else menu=0;         
-          submenu=0;
-          show_menu();
-         } 
-         return;   
-      } else { 
-       if (movesload&&cur_var>0) animategreen_step(current_var,true); 
-       beep(5);
-       lastpressed=0;       
-       switch (menu) {
-       case 0: //          
-        if (solving) { // 
-         beep(100); 
-         solving=false;           
-        } else {  //    AI         
-         if (movesload) {          
-          movesload=0;    
-          float tim=float(millis()-starttime)/1000;
-          tone_volume(600,100); 
-          steps[cur_step]=steps[current_var];
-          movestep(cur_step);       
-          cur_step++; steps[cur_step].fig1=0; 
-          initscreen();        
-          animate_step(cur_step-1,false);
-          clearstatus();          
-         } else {          
-          delay(100);
-          solving=1;
-          animate_step(cur_step,false);          
-         }
-        } 
-        return;
+  }
+}
+//********************************** 
+//Selects the piece on a square, i=-1 clears the selection
+void select_square(int i,int j) {
+  int old_i=sel_i,old_j=sel_j;
+  sel_i=-1;
+  if (old_i>=0) {
+    draw_square(old_i,old_j);
+    for (int v=cur_step+21;v<cur_step+21+cur_var;v++)
+      if (steps[v].y1==old_i&&steps[v].x1==old_j) draw_square(steps[v].y2,steps[v].x2);
+  }
+  if (i<0) return;
+  sel_i=i; sel_j=j;
+  draw_square(i,j);
+  for (int v=cur_step+21;v<cur_step+21+cur_var;v++)
+    if (steps[v].y1==i&&steps[v].x1==j) draw_square(steps[v].y2,steps[v].x2);
+}
+//********************************** 
+void hide_last_move() {
+  if (!moveshown) return;
+  moveshown=false;
+  animate_step(cur_step-1,true);
+}
+//********************************** 
+void show_promotion() {
+  clearstatus();
+  M5.Lcd.setTextSize(1);
+  M5.Lcd.setTextColor(CYELLOW);
+  M5.Lcd.setCursor(242,166); M5.Lcd.print("Promote to:");
+  M5.Lcd.setCursor(242,176);
+  switch (promotion) {
+  case 7: M5.Lcd.print("< Queen >"); break;
+  case 6: M5.Lcd.print("< Rook >"); break;
+  case 5: M5.Lcd.print("< Bishop >"); break;
+  case 4: M5.Lcd.print("< Knight >"); break;
+  }
+}
+//********************************** 
+void play_move(int v) {
+  step_type move=steps[v];
+  select_square(-1,-1);
+  show_fig(cursor_i,cursor_j);
+  promotion=0;
+  movesload=0;
+  tone_volume(600,100);
+  steps[cur_step]=move;
+  movestep(cur_step);
+  cur_step++; steps[cur_step].fig1=0;
+  initscreen();
+  animate_step(cur_step-1,false);
+  clearstatus();
+}
+//********************************** 
+//Player's turn: move the cursor, pick up a piece and put it down
+void board_input(signed char d) {
+  if (moveshown&&(d!=DNONE||M5.BtnA.wasPressed()||M5.BtnB.wasPressed())) {
+    hide_last_move();
+    draw_square(cursor_i,cursor_j);
+  }
+  if (promotion) { //choosing the new piece
+    if (d==DLEFT||d==DUP) { promotion++; if (promotion>7) promotion=4; show_promotion(); }
+    if (d==DRIGHT||d==DDOWN) { promotion--; if (promotion<4) promotion=7; show_promotion(); }
+    if (M5.BtnA.wasPressed()) play_move(find_move(sel_i,sel_j,cursor_i,cursor_j,promotion));
+     else if (M5.BtnB.wasPressed()) { promotion=0; clearstatus(); }
+    return;
+  }
+  if (d!=DNONE) {
+    int di=0,dj=0;
+    if (d==DLEFT) di=-1;
+    if (d==DRIGHT) di=1;
+    if (d==DUP) dj=-1;
+    if (d==DDOWN) dj=1;
+    if (rotate) { di=-di; dj=-dj; } //directions follow the screen
+    int old_i=cursor_i,old_j=cursor_j;
+    cursor_i=(cursor_i+di+8)%8;
+    cursor_j=(cursor_j+dj+8)%8;
+    draw_square(old_i,old_j);
+    draw_square(cursor_i,cursor_j);
+  }
+  if (M5.BtnB.wasPressed()) { select_square(-1,-1); return; }
+  if (!M5.BtnA.wasPressed()) return;
+  if (sel_i==cursor_i&&sel_j==cursor_j) { select_square(-1,-1); return; }
+  if (sel_i>=0) {
+    int v=find_move(sel_i,sel_j,cursor_i,cursor_j,-1);
+    if (v>=0) {
+      if (steps[v].type>3) { promotion=7; show_promotion(); }
+       else play_move(v);
+      return;
+    }
+  }
+  if (find_move(cursor_i,cursor_j,-1,-1,-1)>=0) { beep(5); select_square(cursor_i,cursor_j); }
+   else beep(100); //no legal move from here
+}
+//********************************** 
+void menu_input(signed char d) {
+  int items=submenu?4:5;
+  if (d==DUP||d==DLEFT) { menu--; if (menu<1) menu=items; show_menu(); }
+  if (d==DDOWN||d==DRIGHT) { menu++; if (menu>items) menu=1; show_menu(); }
+  if (M5.BtnA.wasPressed()) { menu_action(); return; }
+  if (M5.BtnB.wasPressed()) {
+    if (submenu) { submenu=0; menu=3; } else menu=0;
+    show_menu();
+  }
+}
+//********************************** 
+void menu_action() {
+      beep(5);
+      switch (menu) {
        case 1: 
        if (submenu) { //new game
         beep(200);        
@@ -552,7 +641,7 @@ void gui() {
         steps[1].fig1=0;
         for (int i=0;i<8;i++)
          for (int j=0;j<8;j++) pole[j][i]=(signed char)pgm_read_byte(&polestart[j][i]);                 
-        lastanimatedgreen.x1==99; 
+        cursor_i=-1;
         kingpositions();        
         initboard();
         clearstatus();
@@ -607,7 +696,7 @@ void gui() {
         //} else { beep(1000); Serial.println("SD card error!"); } 
          steps[0].fig1=0;         
          steps[cur_step].fig1=0;  
-         lastanimatedgreen.x1==99;                 
+         cursor_i=-1;
          initboard();    
          kingpositions();
          clearstatus();
@@ -618,6 +707,7 @@ void gui() {
        } else { // 
         beep(100); 
         rotate=!rotate;                
+        cursor_i=-1;
         initboard();            
         return;
        } break;  
@@ -658,6 +748,7 @@ void gui() {
         if (submenu) { //   USB
           if (!load_usb()) return;
           limit=2;
+          cursor_i=-1;
           beep(200);                
           menu=0;      
           initboard();    
@@ -675,97 +766,79 @@ void gui() {
         if (sound==1) { beep(100); sound=0; } else { sound=1; beep(200); }       
         show_menu();
         return; 
-      } //switch  
-        
-    }
-    if (M5.BtnA.wasPressed()) {    
-      lastpressedleft=0;     
-      if (menu==0) {
-        if (movesload&&cur_var>0) { 
-          animategreen_step(current_var,true);
-          current_var--;  
-          if (current_var<cur_step+21) current_var=cur_step+21+cur_var-1;          
-        }
-      } else {        
-        beep(100);
-        menu--; 
-        if (menu<1)         
-         if (submenu) menu=4; else menu=5;        
-        show_menu();
-        delay(200);
-      }       
-    }
-    if (M5.BtnStart.wasPressed()) {    
-      lastpressedright=0;     
-      if (menu==0) {
-        if (movesload&&cur_var>0) { 
-          animategreen_step(current_var,true);
-          current_var++;  
-          if (current_var>=cur_step+21+cur_var) current_var=cur_step+21;          
-        }
-      } else {
-        beep(100);
-        menu++; if (menu>5) menu=1;
-        if (submenu&&menu>4) menu=1;
-        show_menu();
-        delay(200);
-      }       
-    }
-        
-  
+      } //switch
 }
 //********************************** 
-void animategreen_step(int nstep, boolean hide) {     
- if (cur_var==0) return;
- int j=steps[nstep].x1;
- int j2=steps[nstep].x2;
- int dj=j2-j;
- int i=steps[nstep].y1;
- int i2=steps[nstep].y2;
- int di=i2-i; 
- if (di!=0) di=di/abs(di); 
- if (dj!=0) dj=dj/abs(dj);    
- if (lastanimatedgreen.x1==steps[nstep].x1&&lastanimatedgreen.y1==steps[nstep].y1&&
-     lastanimatedgreen.x2==steps[nstep].x2&&lastanimatedgreen.y2==steps[nstep].y2&&
-     lastanimatedgreen.fig1==steps[nstep].fig1&&!hide) {     
-  int show=(millis()/500)%2;    
-  movestep(nstep);    
-  if (show) show_cont(i2,j2);   
-  backstep(nstep);   
-  if (!show) show_fig(i2,j2);   
-  if (!rotate) M5.Lcd.drawRect(i2*28+8,j2*28+1,27,27,CGREEN);    
-   else M5.Lcd.drawRect((7-i2)*28+8,(7-j2)*28+1,27,27,CGREEN);          
-  return;
- }
- lastanimatedgreen=steps[nstep]; 
- if (hide) show_fig(i,j);
- while (j!=steps[nstep].x2||i!=steps[nstep].y2) {  
-  show_fig(i,j); 
-  if (!hide) 
-   if (!rotate) M5.Lcd.drawRect(i*28+8,j*28+1,27,27,CGREEN);    
-    else M5.Lcd.drawRect((7-i)*28+8,(7-j)*28+1,27,27,CGREEN);    
-  int mj=0;  
-  if (j!=steps[nstep].x2) { j+=dj; mj=1; }   
-  if (abs(steps[nstep].fig1)==fn&&mj==1) continue;
-  if (i!=steps[nstep].y2) i+=di;  
- }
- if (hide) { show_fig(i,j); lastanimatedgreen.x1=99; }
-  
-}
-//****************************
-void show_cont(int i,int j) {
-uint16_t color,color_cont;  
-   color=CBLACKF;   
-   if ((i+j+2)%2==0) color=CWHITEF;           
-   int jj=j, ii=i;
-   if (rotate) { jj=7-j; ii=7-i; }   
-   M5.Lcd.fillRect(ii*28+7,jj*28,29,29,color);    
-   //M5.Lcd.drawRect(ii*28+7,jj*28,29,29,CGREEN);  
-   color=CBLACK; 
-   if (pole[j][i]>0) color=CWHITE;
-   if (pole[j][i]!=0) {   
-    drawBitmap(ii*28+10, jj*28+3,&fig_cont[(int)abs(pole[j][i])-1][0], 24, 24,color);     
+void gui() {  
+   if (isstatus) {
+    if (millis()-quitime>1000) {
+     if (isstatus) show_status(); 
+     quitime=millis();
+    }    
+   }   
+   M5.update(); 
+
+   if (isstatus) { //the engine is searching, this is called from inside the search
+    if (!solving) return;
+    if (hidden) { //preparing the player's moves, any input ends it early
+     static unsigned long lastread=0;
+     if (millis()-lastread>20) {
+      lastread=millis();
+      if (dpad_raw()!=DNONE) solving=false;
+     }
+     if (M5.BtnA.wasPressed()) solving=false;
+    } else if (M5.BtnA.wasPressed()) { //make the engine move now
+     beep(100);
+     solving=false;
+    }
+    return;
    }
+
+   signed char d=dpad_pressed();
+   if (d!=DNONE||M5.BtnA.wasPressed()||M5.BtnB.wasPressed()||M5.BtnStart.wasPressed()) lastpressedany=millis();
+
+   if (M5.BtnStart.wasPressed()) { //open or close the menu
+    if (menu==0) {
+     hide_last_move();
+     if (movesload) { select_square(-1,-1); show_fig(cursor_i,cursor_j); }
+     if (promotion) { promotion=0; clearstatus(); }
+     movesload=0;
+     menu=1;
+    } else menu=0;
+    submenu=0;
+    beep(50);
+    show_menu();
+    return;
+   }
+   if (menu) { menu_input(d); return; }
+
+   if (rotate==cur_step%2) { // AI
+    if (M5.BtnA.wasPressed()) {
+     solving=true;
+     animate_step(cur_step,false);
+     return;
+    }
+    if (millis()>lastpressedany+3000) {
+     delay(100);            
+     solving=true;     
+     Serial.println(F("\nAutostart solving!"));     
+     return;    
+    }
+    float angle=3.1416-6.2832*(millis()-lastpressedany)/3000;
+    M5.Lcd.drawLine(308,175,308+9*sin(angle),175+9*cos(angle),CGRAY);   
+    delay(20);    
+    return;
+   }
+ 
+   if (!movesload) {
+    load_moves();
+    movesload=1;
+    moveshown=true;
+    if (cursor_i<0) { cursor_i=4; cursor_j=(cur_step%2==1)?6:1; } //king's pawn
+    draw_square(cursor_i,cursor_j);
+    return; //buttons were read again during the search
+   }            
+   board_input(d);
 }
 //********************************** 
 void animate_step(int nstep, boolean hide) {     
@@ -985,7 +1058,7 @@ uint16_t color=getColor(200,200,180);
 //****************************
 void show_menu() {
 uint16_t color=getColor(220,220,200);
-  if (menu==0) submenu=0; else animategreen_step(current_var,true);
+  if (menu==0) submenu=0;
   
   M5.Lcd.fillRect(233,190,86,50,CBLACK);    
   M5.Lcd.setTextSize(1);   
