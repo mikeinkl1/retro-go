@@ -53,6 +53,23 @@
 #define RG_RECOVERY_BTN RG_KEY_ANY
 #endif
 
+// D-pad ADC thresholds (RG_GAMEPAD_DRIVER 1), a direction is pressed when the reading is above its value.
+#ifndef RG_GAMEPAD_ADC_UP
+#define RG_GAMEPAD_ADC_UP 3072
+#endif
+
+#ifndef RG_GAMEPAD_ADC_DOWN
+#define RG_GAMEPAD_ADC_DOWN 1024
+#endif
+
+#ifndef RG_GAMEPAD_ADC_LEFT
+#define RG_GAMEPAD_ADC_LEFT 3072
+#endif
+
+#ifndef RG_GAMEPAD_ADC_RIGHT
+#define RG_GAMEPAD_ADC_RIGHT 1024
+#endif
+
 #ifndef RG_BATTERY_CALC_PERCENT
 #define RG_BATTERY_CALC_PERCENT(raw) (100)
 #endif

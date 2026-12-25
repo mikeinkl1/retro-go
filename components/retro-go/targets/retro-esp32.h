@@ -23,13 +23,18 @@
 #define RG_SCREEN_ROTATE            0
 #define RG_SCREEN_MARGIN_TOP        0
 #define RG_SCREEN_MARGIN_BOTTOM     0
-#define RG_SCREEN_MARGIN_LEFT       0
-#define RG_SCREEN_MARGIN_RIGHT      20
+#define RG_SCREEN_MARGIN_LEFT       8
+#define RG_SCREEN_MARGIN_RIGHT      12
 
 // Input
 #define RG_GAMEPAD_DRIVER           1   // 1 = ODROID-GO, 2 = Serial, 3 = I2C, 4 = AW9523, 5 = ESPLAY-S3, 6 = SDL2
 #define RG_GAMEPAD_HAS_MENU_BTN     1
 #define RG_GAMEPAD_HAS_OPTION_BTN   0
+#define RG_GAMEPAD_MENU_COMBO       (RG_KEY_SELECT|RG_KEY_A)
+#define RG_GAMEPAD_ADC_UP           2052
+#define RG_GAMEPAD_ADC_DOWN         1400
+#define RG_GAMEPAD_ADC_LEFT         2068
+#define RG_GAMEPAD_ADC_RIGHT        1400
 #define RG_BATTERY_ADC_CHANNEL      ADC1_CHANNEL_0
 #define RG_BATTERY_CALC_PERCENT(raw) (((raw) * 2.f - 3500.f) / (4200.f - 3500.f) * 100.f)
 #define RG_BATTERY_CALC_VOLTAGE(raw) ((raw) * 2.f * 0.001f)

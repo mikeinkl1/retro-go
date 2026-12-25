@@ -34,10 +34,10 @@ static inline uint32_t gamepad_read(void)
     int joyX = adc1_get_raw(RG_GPIO_GAMEPAD_X);
     int joyY = adc1_get_raw(RG_GPIO_GAMEPAD_Y);
 
-    if (joyY > 2048 + 1024) state |= RG_KEY_UP;
-    else if (joyY > 1024)   state |= RG_KEY_DOWN;
-    if (joyX > 2048 + 1024) state |= RG_KEY_LEFT;
-    else if (joyX > 1024)   state |= RG_KEY_RIGHT;
+    if (joyY > RG_GAMEPAD_ADC_UP)         state |= RG_KEY_UP;
+    else if (joyY > RG_GAMEPAD_ADC_DOWN)  state |= RG_KEY_DOWN;
+    if (joyX > RG_GAMEPAD_ADC_LEFT)       state |= RG_KEY_LEFT;
+    else if (joyX > RG_GAMEPAD_ADC_RIGHT) state |= RG_KEY_RIGHT;
 
     if (!gpio_get_level(RG_GPIO_GAMEPAD_MENU))   state |= RG_KEY_MENU;
     if (!gpio_get_level(RG_GPIO_GAMEPAD_OPTION)) state |= RG_KEY_OPTION;
@@ -134,6 +134,10 @@ static inline uint32_t gamepad_read(void)
 #if !RG_GAMEPAD_HAS_MENU_BTN
     state &= ~RG_KEY_MENU;
     if (state == (RG_KEY_START|RG_KEY_SELECT))
+        state = RG_KEY_MENU;
+#endif
+#ifdef RG_GAMEPAD_MENU_COMBO
+    if (state == RG_GAMEPAD_MENU_COMBO)
         state = RG_KEY_MENU;
 #endif
 
