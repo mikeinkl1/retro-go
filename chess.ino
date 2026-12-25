@@ -666,17 +666,24 @@ void menu_action() {
         if (submenu) { //load game
          short cur_step_=prefs.getShort("cur_step");
          short limit_=prefs.getShort("limit");
-         if (cur_step>0&&cur_step<1000&&limit>=0&&limit<3) {
-          initboard();
-          cur_step=cur_step_; limit=limit_;
-          sound=prefs.getBool("sound");
-          rotate=prefs.getBool("rotate");
-          prefs.getBytes("pole",pole,sizeof(pole)); 
-          prefs.getBytes("steps",steps,sizeof(step_type)*cur_step); 
-          beep(100);
-         } else {
-          beep(1000); sound=1; rotate=0; limit=0; cur_step=1;
-         }          
+         //the current game is only replaced once the whole save has been read
+         if (cur_step_<1||cur_step_>=MAXSTEPS||limit_<0||limit_>2||
+             prefs.getBytes("pole",pole0,sizeof(pole0))!=sizeof(pole0)||
+             prefs.getBytes("steps",steps,sizeof(step_type)*cur_step_)!=sizeof(step_type)*cur_step_) {
+          beep(1000);
+          menu=0;
+          show_menu();
+          clearstatus();
+          M5.Lcd.setTextColor(CRED);
+          M5.Lcd.setCursor(242,166); M5.Lcd.print("No saved game");
+          return;
+         }
+         memcpy(pole,pole0,sizeof(pole));
+         initboard();
+         cur_step=cur_step_; limit=limit_;
+         sound=prefs.getBool("sound");
+         rotate=prefs.getBool("rotate");
+         beep(100);
          //File file = SD.open("/AM_Chess.sav"); 
          //if (file)  {
          // Serial.println("file open"); 
@@ -949,6 +956,21 @@ char s='x',i=0,j=0;  boolean load=false;
         pole0[j][i]=pole[j][i];
         pole[j][i]=(char)pgm_read_byte(&polezero[j][i]);                 
       }       
+  clearstatus();
+  M5.Lcd.setTextSize(1);
+  M5.Lcd.setTextColor(CGRAY);
+  M5.Lcd.setCursor(242,166); M5.Lcd.print("Waiting USB");
+  M5.Lcd.setCursor(242,176); M5.Lcd.print("B: cancel");
+  while (Serial.available()==0) {
+    M5.update();
+    if (M5.BtnB.wasPressed()) {
+      for (int i=0;i<8;i++)
+        for (int j=0;j<8;j++) pole[j][i]=pole0[j][i];
+      clearstatus();
+      return false;
+    }
+    delay(20);
+  }
   while (s!=' ') {
     s=Serial.read();       
     if (i>7) { i=0; j++; }
@@ -1781,7 +1803,7 @@ int evaluate(int nstep) { //
         if (steps[nstep-1].x2==steps[nstep-5].x2&&steps[nstep-2].x2==steps[nstep-6].x2&&
          steps[nstep-3].x2==steps[nstep-7].x2&&steps[nstep-4].x2==steps[nstep-8].x2)
           if (steps[nstep-1].y1==steps[nstep-5].y1&&steps[nstep-2].y1==steps[nstep-6].y1&&
-           steps[nstep-3].y1==steps[nstep-7].y1&&steps[nstep-4].y1==steps[nstep-8].x1)
+           steps[nstep-3].y1==steps[nstep-7].y1&&steps[nstep-4].y1==steps[nstep-8].y1)
             if (steps[nstep-1].y2==steps[nstep-5].y2&&steps[nstep-2].y2==steps[nstep-6].y2&&
              steps[nstep-3].y2==steps[nstep-7].y2&&steps[nstep-4].y2==steps[nstep-8].y2)
                { 
