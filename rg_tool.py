@@ -1,186 +1,99 @@
 #!/usr/bin/env python3
 import argparse
-import hashlib
 import subprocess
 import shutil
-import shlex
 import glob
-import time
 import math
 import sys
 import re
 import os
+import struct
+import time
+import zlib
 
-try:
-    sys.path.append(os.path.join(os.environ["IDF_PATH"], "components", "partition_table"))
-    import serial, parttool, gen_esp32part
-except:
-    pass
-
-TARGETS = ["odroid-go"] # We just need to specify the default, the others are discovered below
-for t in glob.glob("components/retro-go/targets/*.h"):
-    TARGETS.append(os.path.basename(t)[0:-2])
-
-DEFAULT_TARGET = os.getenv("RG_TOOL_TARGET", TARGETS[0])
+DEFAULT_TARGET = os.getenv("RG_TOOL_TARGET", "odroid-go")
 DEFAULT_BAUD = os.getenv("RG_TOOL_BAUD", "1152000")
 DEFAULT_PORT = os.getenv("RG_TOOL_PORT", "COM3")
-PROJECT_NAME = os.getenv("PROJECT_NAME", "Retro-Go") # os.path.basename(os.getcwd()).title()
-PROJECT_ICON = os.getenv("PROJECT_ICON", "icon.raw")
-PROJECT_APPS = {}
+DEFAULT_APPS = os.getenv("RG_TOOL_APPS", "launcher retro-core prboom-go gwenesis fmsx")
+PROJECT_NAME = os.getenv("PROJECT_NAME", "Retro-Go")
+PROJECT_ICON = os.getenv("PROJECT_ICON", "assets/icon.raw")
+PROJECT_APPS = {
+  # Project name  Type, SubType, Size
+  'launcher':     [0, 16, 1048576],
+  'retro-core':   [0, 16, 1048576],
+  'prboom-go':    [0, 16, 786432],
+  'gwenesis':     [0, 16, 1048576],
+  'fmsx':         [0, 16, 589824],
+}
+# PROJECT_APPS = {}
+# for t in glob.glob("*/CMakeLists.txt"):
+#     name = os.path.basename(os.path.dirname(t))
+#     if name not in PROJECT_APPS:
+#         PROJECT_APPS[name] = [0, 0, 0]
 try:
     PROJECT_VER = os.getenv("PROJECT_VER") or subprocess.check_output(
         "git describe --tags --abbrev=5 --dirty --always", shell=True
     ).decode().rstrip()
 except:
     PROJECT_VER = "unknown"
+FW_FORMAT = "none"
 
-if os.path.exists("rg_config.py"):
-    with open("rg_config.py", "rb") as f:
-        exec(f.read())
-# else: something like
-#     for file in glob(*/CMakeLists.txt):
-#       PROJECT_APPS[basename(dirname(file))] = [0, 0, 0, 0]
+TARGETS = []
+for t in glob.glob("components/retro-go/targets/*/config.h"):
+    TARGETS.append(os.path.basename(os.path.dirname(t)))
 
+IDF_TARGET = os.getenv("IDF_TARGET", "esp32")
+IDF_PATH = os.getenv("IDF_PATH")
+if not IDF_PATH:
+    exit("IDF_PATH is not defined. Are you running inside esp-idf environment?")
 
-class Symbol:
-    def __init__(self, address, name, source="??:?", inlined=None):
-        self.address = int(str(address), 0)
-        self.name = name
-        self.source = os.path.normpath(source)
-        self.inlined = inlined
-        self.hash = hashlib.sha1(bytes(self.source + self.name, "UTF-8")).hexdigest()
-
-    def __str__(self):
-        text = "0x%x: %s at %s" % (self.address, self.name, self.source)
-        if self.inlined:
-            text += "\ninlined by %s" % str(self.inlined)
-        return text.replace("\n", "\n  ")
-
-
-class CallBranch:
-    def __init__(self, name, parent=None):
-        self.name = name
-        self.parent = parent
-        self.run_time = 0;
-        self.children = dict()
-
-    def add_frame(self, caller, callee, num_calls, run_time):
-        if callee.hash not in self.children:
-            self.children[callee.hash] = [caller, callee, num_calls, run_time]
-        else:
-            self.children[callee.hash][2] += num_calls
-            self.children[callee.hash][3] += run_time
-        self.run_time += run_time
+if os.name == 'nt':
+    IDF_PY = os.path.join(IDF_PATH, "tools", "idf.py")
+    IDF_MONITOR_PY = os.path.join(IDF_PATH, "tools", "idf_monitor.py")
+    ESPTOOL_PY = os.path.join(IDF_PATH, "components", "esptool_py", "esptool", "esptool.py")
+    PARTTOOL_PY = os.path.join(IDF_PATH, "components", "partition_table", "parttool.py")
+    GEN_ESP32PART_PY = os.path.join(IDF_PATH, "components", "partition_table", "gen_esp32part.py")
+else:
+    IDF_PY = "idf.py"
+    IDF_MONITOR_PY = "idf_monitor.py"
+    ESPTOOL_PY = "esptool.py"
+    PARTTOOL_PY = "parttool.py"
+    GEN_ESP32PART_PY = "gen_esp32part.py"
+MKFW_PY = os.path.join("tools", "mkfw.py")
 
 
-def debug_print(text):
-    print("\033[0;33m%s\033[0m" % text)
+def run(cmd, cwd=None, check=True):
+    print(f"Running command: {' '.join(cmd)}")
+    if os.name == 'nt' and cmd[0].endswith(".py"):
+        return subprocess.run(["python", *cmd], shell=True, cwd=cwd, check=check)
+    return subprocess.run(cmd, shell=False, cwd=cwd, check=check)
 
 
-def find_symbol(elf_file, addr):
-    try:
-        if addr not in symbols_cache:
-            symbols_cache[addr] = Symbol(0, "??")
-            out = subprocess.check_output(["xtensa-esp32-elf-addr2line", "-ifCe", elf_file, addr], shell=True)
-            lines = out.decode().rstrip().splitlines()
-            if len(lines) > 2:
-                symbols_cache[addr] = Symbol(addr, lines[0], lines[1], Symbol(0, lines[2], lines[3]))
-            elif len(lines) == 2:
-                symbols_cache[addr] = Symbol(addr, lines[0], lines[1])
-    except:
-        pass
-    return symbols_cache[addr]
-symbols_cache = dict()
+def build_image(apps, output_file, img_type="odroid", fatsize=0, target="unknown", version="unknown"):
+    print("Building firmware image with: %s\n" % " ".join(apps))
+    args = [MKFW_PY, "--type", img_type, "--name", PROJECT_NAME, "--icon", PROJECT_ICON, "--version", PROJECT_VER]
 
+    if img_type not in ["odroid", "esplay"]:
+        print("Building bootloader...")
+        bootloader_file = os.path.join(os.getcwd(), list(apps)[0], "build", "bootloader", "bootloader.bin")
+        if not os.path.exists(bootloader_file):
+            run([IDF_PY, "bootloader"], cwd=os.path.join(os.getcwd(), list(apps)[0]))
+        args += ["--target", target, "--bootloader", bootloader_file]
 
-def analyze_profile(frames):
-    flatten = True # False is currently not working correctly
-    tree = dict()
+    args += [output_file]
 
-    for caller, callee, num_calls, run_time in frames:
-        branch = '*' if flatten else caller.name + "@" + os.path.basename(caller.source)
-        if branch not in tree:
-            tree[branch] = CallBranch(branch, caller)
-        tree[branch].add_frame(caller, callee, num_calls, run_time)
-
-    tree_sorted = sorted(tree.values(), key=lambda x: x.run_time, reverse=True)
-
-    for branch in tree_sorted:
-        if branch.run_time < 100_000:
-            continue
-
-        debug_print("%-68s %dms" % (branch.name, branch.run_time / 1000))
-        children = sorted(branch.children.values(), key=lambda x: x[3], reverse=True)
-
-        for caller, callee, num_calls, run_time in children:
-            if run_time < 10_000:
-                continue
-            debug_print("    %-32s %-20s %-10d %dms"
-                % (callee.name, os.path.basename(callee.source), num_calls, run_time / 1000))
-
-        debug_print("")
-
-
-def build_firmware(apps, device_type):
-    print("Building firmware with: %s\n" % " ".join(apps))
-    args = [
-        sys.executable,
-        "tools/mkfw.py",
-        ("%s_%s_%s.fw" % (PROJECT_NAME, PROJECT_VER, device_type)).lower(),
-        ("%s %s" % (PROJECT_NAME, PROJECT_VER)),
-        PROJECT_ICON
-    ]
-
-    if device_type in ["mrgc-g32", "esplay"]:
-        args.append("--esplay")
-
+    ota_next_id = 16
     for app in apps:
         part = PROJECT_APPS[app]
-        args += [str(part[0]), str(part[1]), str(part[2]), app, os.path.join(app, "build", app + ".bin")]
+        subtype = part[1]
+        if part[0] == 0 and (part[1] & 0xF0) == 0x10:  # Rewrite OTA indexes to maintain order
+            subtype = ota_next_id
+            ota_next_id += 1
+        args += [str(part[0]), str(subtype), str(part[2]), app, os.path.join(app, "build", app + ".bin")]
+    if fatsize:
+        args += ["1", "129", fatsize, "vfs", "none"]
 
-    print("Running: %s" % ' '.join(shlex.quote(arg) for arg in args[1:]))
-    subprocess.run(args, check=True)
-
-
-def build_image(apps, device_type):
-    print("Building image with: %s\n" % " ".join(apps))
-    image_file = ("%s_%s_%s.img" % (PROJECT_NAME, PROJECT_VER, device_type)).lower()
-    image_data = bytearray(b"\xFF" * 0x10000)
-    table_ota = 0
-    table_csv = [
-        "nvs, data, nvs, 36864, 16384",
-        "otadata, data, ota, 53248, 8192",
-        "phy_init, data, phy, 61440, 4096",
-    ]
-
-    for app in apps:
-        part = PROJECT_APPS[app]
-        with open(os.path.join(app, "build", app + ".bin"), "rb") as f:
-            data = f.read()
-        part_size = max(part[2], math.ceil(len(data) / 0x10000) * 0x10000)
-        table_csv.append("%s, app, ota_%d, %d, %d" % (app, table_ota, len(image_data), part_size))
-        table_ota += 1
-        image_data += data + b"\xFF" * (part_size - len(data))
-
-    try:
-        cwd = os.path.join(os.getcwd(), list(apps)[0])
-        subprocess.run("idf.py bootloader", stdout=subprocess.DEVNULL, shell=True, check=True, cwd=cwd)
-        with open(os.path.join(cwd, "build", "bootloader", "bootloader.bin"), "rb") as f:
-            bootloader_bin = f.read()
-        image_data[0x1000:0x1000+len(bootloader_bin)] = bootloader_bin
-    except:
-        exit("Error building bootloader")
-
-    try:
-        table_bin = gen_esp32part.PartitionTable.from_csv("\n".join(table_csv)).to_binary()
-        image_data[0x8000:0x8000+len(table_bin)] = table_bin
-    except:
-        exit("Error generating partition table")
-
-    with open(image_file, "wb") as f:
-        f.write(image_data)
-
-    print("Saved image '%s' (%d bytes)\n" % (image_file, len(image_data)))
+    run(args)
 
 
 def clean_app(app):
@@ -197,95 +110,59 @@ def clean_app(app):
     print("Done.\n")
 
 
-def build_app(app, device_type, with_profiling=False, with_networking=False):
+def build_app(app, device_type, with_profiling=False, no_networking=False, is_release=False):
     # To do: clean up if any of the flags changed since last build
     print("Building app '%s'" % app)
-    os.putenv("RG_ENABLE_PROFILING", "1" if with_profiling else "0")
-    os.putenv("RG_ENABLE_NETWORKING", "1" if with_networking else "0")
-    os.putenv("RG_BUILD_TARGET", re.sub(r'[^A-Z0-9]', '_', device_type.upper()))
-    os.putenv("RG_BUILD_TIME", str(int(time.time())))
-    os.putenv("RG_BUILD_VERSION", PROJECT_VER)
-    subprocess.run("idf.py app", shell=True, check=True, cwd=os.path.join(os.getcwd(), app))
+    args = [IDF_PY, "app"]
+    args.append(f"-DRG_PROJECT_APP={app}")
+    args.append(f"-DRG_PROJECT_VER={PROJECT_VER}")
+    args.append(f"-DRG_BUILD_TARGET=RG_TARGET_{re.sub(r'[^A-Z0-9]', '_', device_type.upper())}")
+    args.append(f"-DRG_BUILD_RELEASE={1 if is_release else 0}")
+    args.append(f"-DRG_ENABLE_PROFILING={1 if with_profiling else 0}")
+    args.append(f"-DRG_ENABLE_NETWORKING={0 if no_networking else 1}")
+    with open("partitions.csv", "w") as f:
+        f.write("# This table isn't used, it's just needed to avoid esp-idf build failures.\n")
+        f.write("dummy, app, ota_0, 65536, 3145728\n")
+    run(args, cwd=os.path.join(os.getcwd(), app))
+    print("Done.\n")
 
-    try:
-        print("\nPatching esp_image_header_t to skip sha256 on boot... ", end="")
-        with open(os.path.join(app, "build", app + ".bin"), "r+b") as fp:
-            fp.seek(23)
-            fp.write(b"\0")
-            fp.seek(0, os.SEEK_END)
-            print(" size=%d " % fp.tell(), end="")
-        print("done!\n")
-    except: # don't really care if that fails
-        print("failed!\n")
-        pass
+
+def flash_app(app, port, baudrate=1152000):
+    os.putenv("ESPTOOL_CHIP", IDF_TARGET)
+    os.putenv("ESPTOOL_BAUD", str(baudrate))
+    os.putenv("ESPTOOL_PORT", port)
+    if not os.path.exists("partitions.bin"):
+        print("Reading device's partition table...")
+        run([ESPTOOL_PY, "read_flash", "0x8000", "0x1000", "partitions.bin"], check=False)
+        run([GEN_ESP32PART_PY, "partitions.bin"], check=False)
+    app_bin = os.path.join(app, "build", app + ".bin")
+    print(f"Flashing '{app_bin}' to port {port}")
+    run([PARTTOOL_PY, "--partition-table-file", "partitions.bin", "write_partition", "--partition-name", app, "--input", app_bin])
+    print("Done.\n")
+
+
+def flash_image(image_file, port, baudrate=1152000):
+    os.putenv("ESPTOOL_CHIP", IDF_TARGET)
+    os.putenv("ESPTOOL_BAUD", str(baudrate))
+    os.putenv("ESPTOOL_PORT", port)
+    print(f"Flashing image file '{image_file}' to {port}")
+    run([ESPTOOL_PY, "write_flash", "--flash_size", "detect", "0x0", image_file])
+    print("Done.\n")
 
 
 def monitor_app(app, port, baudrate=115200):
-    print("Starting monitor for app '%s'" % app)
-    mon = serial.Serial(port, baudrate=baudrate, timeout=0)
-    elf = os.path.join(app, "build", app + ".elf")
-
-    mon.setDTR(False)
-    mon.setRTS(False)
-
-    # To do: detect ctrl+r ctrl+c etc
-
-    profile_frames = list()
-
-    line_bytes = b''
-    while 1:
-        if mon.in_waiting == 0:
-            sys.stdout.flush()
-            time.sleep(0.010)
-            continue
-
-        byte = mon.read()
-
-        if byte != b"\n":
-            sys.stdout.buffer.write(byte) # byte.decode()
-            line_bytes += byte
-        else:
-            line = line_bytes.decode(errors="ignore").rstrip()
-            line_bytes = b''
-
-            # check for debug data meant to be analyzed, not displayed
-            m = re.match(r"^RGD:([A-Z0-9]+):([A-Z0-9]+)\s*(.*)$", line)
-            if m:
-                rg_debug_ns  = m.group(1)
-                rg_debug_cmd = m.group(2)
-                rg_debug_arg = m.group(3)
-
-                sys.stdout.buffer.write(b"\r") # Clear the line
-
-                if rg_debug_ns == "PROF":
-                    if rg_debug_cmd == "BEGIN":
-                        profile_frames.clear()
-                    if rg_debug_cmd == "END":
-                        analyze_profile(profile_frames)
-                    if rg_debug_cmd == "DATA":
-                        m = re.match(r"([x0-9a-f]+)\s([x0-9a-f]+)\s(\d+)\s(\d+)", rg_debug_arg)
-                        if m:
-                            profile_frames.append([
-                                find_symbol(elf, m.group(1)),
-                                find_symbol(elf, m.group(2)),
-                                int(m.group(3)),
-                                int(m.group(4)),
-                            ])
-                    continue
-
-            sys.stdout.buffer.write(b"\n")
-
-            # check for symbol addresses
-            for addr in re.findall(r"0x4[0-9a-fA-F]{7}", line):
-                symbol = find_symbol(elf, addr)
-                if symbol and "??:" not in symbol.source:
-                    debug_print(symbol)
+    print(f"Starting monitor for app {app} on port {port}")
+    elf_file = os.path.join(os.getcwd(), app, "build", app + ".elf")
+    if os.path.exists(elf_file):
+        run([IDF_MONITOR_PY, "--port", port, elf_file])
+    else: # We must pass a file to idf_monitor.py but it doesn't have to be valid with -d
+        run([IDF_MONITOR_PY, "--port", port, "-d", sys.argv[0]])
 
 
 parser = argparse.ArgumentParser(description="Retro-Go build tool")
 parser.add_argument(
 # To do: Learn to use subcommands instead...
-    "command", choices=["build-fw", "build-img", "release", "build", "clean", "flash", "monitor", "run", "profile"],
+    "command", choices=["build-fw", "build-img", "release", "build", "clean", "flash", "monitor", "run", "profile", "install"],
 )
 parser.add_argument(
     "apps", nargs="*", default="all", choices=["all"] + list(PROJECT_APPS.keys())
@@ -294,10 +171,7 @@ parser.add_argument(
     "--target", default=DEFAULT_TARGET, choices=set(TARGETS), help="Device to target"
 )
 parser.add_argument(
-    "--idf-target", default=None, choices=["esp32", "esp32s2", "esp32s3"], help="ESP SOC to target"
-)
-parser.add_argument(
-    "--with-networking", action="store_const", const=True, help="Build with networking enabled"
+    "--no-networking", action="store_const", const=True, help="Build without networking support"
 )
 parser.add_argument(
     "--port", default=DEFAULT_PORT, help="Serial port to use for flash and monitor"
@@ -305,67 +179,72 @@ parser.add_argument(
 parser.add_argument(
     "--baud", default=DEFAULT_BAUD, help="Serial baudrate to use for flashing"
 )
+parser.add_argument(
+    "--fatsize", help="Add FAT storage partition of provided size (500K, 5M,...) to the built image."
+)
 args = parser.parse_args()
 
+if os.path.exists(f"components/retro-go/targets/{args.target}/env.py"):
+    with open(f"components/retro-go/targets/{args.target}/env.py", "rb") as f:
+        prev_idf_target = os.getenv("IDF_TARGET")
+        exec(f.read())
+         # Detect if env.py modified os.environ[IDF_TARGET] instead of IDF_TARGET (old behavior)
+        if os.getenv("IDF_TARGET") != prev_idf_target:
+            IDF_TARGET = os.getenv("IDF_TARGET")
 
-if not os.getenv("IDF_PATH"):
-    exit("IDF_PATH is not defined. Are you running inside esp-idf environment?")
-elif args.idf_target:
-    os.putenv("IDF_TARGET", args.idf_target)
-
+if os.path.exists(f"components/retro-go/targets/{args.target}/sdkconfig"):
+    os.putenv("SDKCONFIG_DEFAULTS", os.path.abspath(f"components/retro-go/targets/{args.target}/sdkconfig"))
+os.putenv("IDF_TARGET", IDF_TARGET)
 
 command = args.command
-apps = [app for app in PROJECT_APPS.keys() if app in args.apps or "all" in args.apps]
+apps = DEFAULT_APPS.split() if "all" in args.apps else args.apps
+apps = [app for app in PROJECT_APPS.keys() if app in apps] # Ensure ordering and uniqueness
 
-if command in ["build-fw", "build-img", "release"]:
-    if "launcher" not in apps:
-        print("\nWARNING: The launcher is mandatory for those apps and will be included!\n")
-        apps.insert(0, "launcher")
-
-if command in ["clean", "release"]:
-    print("=== Step: Cleaning ===\n")
-    for app in apps:
-        clean_app(app)
-
-if command in ["build", "build-fw", "build-img", "release", "run", "profile"]:
-    print("=== Step: Building ===\n")
-    for app in apps:
-        build_app(app, args.target, command == "profile", args.with_networking)
-
-if command in ["build-fw", "release"]:
-    print("=== Step: Packing ===\n")
-    build_firmware(apps, args.target)
-
-if command in ["build-img", "release"]:
-    print("=== Step: Packing ===\n")
-    build_image(apps, args.target)
-
-if command in ["flash", "run", "profile"]:
-    print("=== Step: Flashing ===\n")
-    if "parttool" not in globals():
-        exit("Failed to load the parttool module from your esp-idf framework.")
-    try:
-        pt = parttool.ParttoolTarget(args.port, args.baud)
-    except:
-        exit("Failed to read device's partition table!")
-    try:
+try:
+    if command in ["clean", "release"]:
+        print("=== Step: Cleaning ===\n")
         for app in apps:
-            print("Flashing app '%s'" % app)
-            pt.write_partition(parttool.PartitionName(app), os.path.join(app, "build", app + ".bin"))
-    except Exception as e:
-        print("Error: {}".format(e))
-        if "does not exist" in str(e):
-            print("This indicates that the partition table on your device is incorrect.")
-            print("Make sure you've installed a recent retro-go-*.fw!")
-        exit("Task failed.")
+            clean_app(app)
 
-if command in ["monitor", "run", "profile"]:
-    print("=== Step: Monitoring ===\n")
-    if "serial" not in globals():
-        exit("Failed to load the serial module. You can try running 'pip install pyserial'.")
-    if len(apps) == 1:
-        monitor_app(apps[0], args.port)
-    else:
-        monitor_app("dummy", args.port)
+    if command in ["build", "build-fw", "build-img", "release", "run", "profile", "install"]:
+        print("=== Step: Building ===\n")
+        for app in apps:
+            build_app(app, args.target, command == "profile", args.no_networking, command == "release")
 
-print("All done!")
+    if command in ["build-fw", "release"]:
+        print("=== Step: Packing ===\n")
+        if FW_FORMAT in ["odroid", "esplay"]:
+            fw_file = ("%s_%s_%s.fw" % (PROJECT_NAME, PROJECT_VER, args.target)).lower()
+            build_image(apps, fw_file, FW_FORMAT, args.fatsize, args.target, PROJECT_VER)
+        else:
+            print("Device doesn't support fw format, try build-img!")
+
+    if command in ["build-img", "release", "install"]:
+        print("=== Step: Packing ===\n")
+        img_file = ("%s_%s_%s.img" % (PROJECT_NAME, PROJECT_VER, args.target)).lower()
+        build_image(apps, img_file, IDF_TARGET, args.fatsize, args.target, PROJECT_VER)
+
+    if command in ["install"]:
+        print("=== Step: Flashing entire image to device ===\n")
+        # Should probably show a warning here and ask for confirmation...
+        img_file = ("%s_%s_%s.img" % (PROJECT_NAME, PROJECT_VER, args.target)).lower()
+        flash_image(img_file, args.port, args.baud)
+
+    if command in ["flash", "run", "profile"]:
+        print("=== Step: Flashing ===\n")
+        try: os.unlink("partitions.bin")
+        except: pass
+        for app in apps:
+            flash_app(app, args.port, args.baud)
+
+    if command in ["monitor", "run", "profile"]:
+        print("=== Step: Monitoring ===\n")
+        monitor_app(apps[0] if len(apps) else "none", args.port)
+
+    print("All done!")
+
+except KeyboardInterrupt as e:
+    exit("\n")
+
+except Exception as e:
+    exit(f"\nTask failed: {e}")

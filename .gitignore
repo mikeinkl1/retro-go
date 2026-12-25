@@ -1,10 +1,23 @@
-.DS_Store
+__pycache__/
+.DS_Store/
+.cache/
 .vscode/
 build/
-*.exe
-sdkconfig.old
-sdkconfig
+
+# ESP32 build
+/partitions.bin
+/partitions.csv
+/sdkconfig.old
+/sdkconfig
+/*/sdkconfig.old
+/*/sdkconfig
 /*.fw
 /*.img
 /*.zip
-__pycache__/
+
+# SDL2 build
+/sd
+/stderr.txt
+/stdout.txt
+/gmon.out
+/*.exe

@@ -1,11 +1,9 @@
 #include <rg_system.h>
 #include <string.h>
-#include <unistd.h>
 #include <stdlib.h>
 #include <stdio.h>
 
 #include "bookmarks.h"
-#include "utils.h"
 #include "gui.h"
 
 static book_t books[BOOK_TYPE_COUNT];
@@ -21,25 +19,23 @@ static void event_handler(gui_event_t event, tab_t *tab)
     {
         //
     }
+    else if (event == TAB_DEINIT)
+    {
+        //
+    }
     else if (event == TAB_REFRESH)
     {
         // tab_refresh(tab);
     }
-    else if (event == TAB_ENTER || event == TAB_SCROLL)
+    else if (event == TAB_ENTER || event == TAB_LEAVE || event == TAB_SCROLL)
     {
         gui_set_status(tab, NULL, "");
         gui_set_preview(tab, NULL);
     }
-    else if (event == TAB_LEAVE)
-    {
-        //
-    }
     else if (event == TAB_IDLE)
     {
-        if (file && !tab->preview && gui.browse && gui.idle_counter == 1)
+        if (file && !tab->preview && gui.idle_counter == 1)
             gui_load_preview(tab);
-        else if ((gui.idle_counter % 100) == 0)
-            crc_cache_idle_task(tab);
     }
     else if (event == TAB_ACTION)
     {
@@ -52,9 +48,8 @@ static void event_handler(gui_event_t event, tab_t *tab)
     }
 }
 
-static void tab_refresh(book_type_t book_type)
+static void tab_refresh(book_t *book)
 {
-    book_t *book = &books[book_type];
     tab_t *tab = book->tab;
     size_t items_count = 0;
 
@@ -66,16 +61,16 @@ static void tab_refresh(book_type_t book_type)
     if (book->count)
     {
         gui_resize_list(tab, book->count);
-        for (int i = 0; i < book->count; i++)
+        for (int i = 0; i < book->capacity; i++)
         {
             retro_file_t *file = &book->items[i];
-            if (file->is_valid)
+            if (file->type != RETRO_TYPE_INVALID)
             {
                 listbox_item_t *listitem = &tab->listbox.items[items_count++];
                 const char *type = file->app ? file->app->short_name : "n/a";
-                snprintf(listitem->text, 128, "[%-3s] %.100s", type, file->name);
+                snprintf(listitem->text, sizeof(listitem->text), "[%-3s] %.40s", type, file->name);
                 listitem->arg = file;
-                listitem->id = i;
+                listitem->order = i;
             }
         }
     }
@@ -86,33 +81,61 @@ static void tab_refresh(book_type_t book_type)
     if (items_count == 0)
     {
         gui_resize_list(tab, 6);
-        sprintf(tab->listbox.items[0].text, "Welcome to Retro-Go!");
+        sprintf(tab->listbox.items[0].text, _("Welcome to Retro-Go!"));
         sprintf(tab->listbox.items[1].text, " ");
-        sprintf(tab->listbox.items[2].text, "You have no %s games", book->name);
+        sprintf(tab->listbox.items[2].text, _("You have no %s games"), book->name);
         sprintf(tab->listbox.items[3].text, " ");
-        sprintf(tab->listbox.items[4].text, "You can hide this tab in the menu");
+        sprintf(tab->listbox.items[4].text, _("You can hide this tab in the menu"));
         tab->listbox.cursor = 3;
     }
 }
 
-static void book_append(book_type_t book_type, retro_file_t *new_item)
+static void book_repack(book_t *book)
 {
-    book_t *book = &books[book_type];
-
-    if (book->capacity <= book->count + 1)
+    // Repack the array
+    book->count = 0;
+    for (size_t i = 0; i < book->capacity; i++)
     {
-        book->capacity += 10;
-        book->items = realloc(book->items, book->capacity * sizeof(retro_file_t));
+        retro_file_t *item = &book->items[i];
+        if (item->type == RETRO_TYPE_INVALID)
+            continue;
+        if (book->count != i)
+            book->items[book->count] = *item;
+        book->count++;
     }
+}
 
+static void book_append(book_t *book, const retro_file_t *new_item)
+{
+    // Remove the oldest item if we need the space
+    while (book->count >= book->capacity)
+    {
+        book->items[0].type = RETRO_TYPE_INVALID;
+        book_repack(book);
+    }
     book->items[book->count] = *new_item;
-    book->items[book->count].is_valid = true;
+    book->items[book->count].type = RETRO_TYPE_FILE;
     book->count++;
 }
 
-static void book_load(book_type_t book_type)
+static retro_file_t *book_find(book_t *book, const retro_file_t *file)
 {
-    book_t *book = &books[book_type];
+    for (size_t i = 0; i < book->capacity; i++)
+    {
+        retro_file_t *entry = &book->items[i];
+        if (entry->type == RETRO_TYPE_INVALID)
+            continue;
+        if (file == NULL) // return first entry
+            return entry;
+        if (entry->folder == file->folder && !strcmp(entry->name, file->name))
+            return entry;
+    }
+
+    return NULL;
+}
+
+static void book_load(book_t *book)
+{
     retro_file_t tmp_file;
     char line_buffer[169] = {0};
 
@@ -122,14 +145,17 @@ static void book_load(book_type_t book_type)
     {
         book->count = 0;
 
-        while (fgets(line_buffer, 168, fp))
+        while (fgets(line_buffer, sizeof(line_buffer) - 1, fp))
         {
             size_t len = strlen(line_buffer);
-            if (line_buffer[len - 1] == '\n')
+            while (len && (line_buffer[len - 1] == '\n' || line_buffer[len - 1] == '\r'))
+            {
                 line_buffer[len - 1] = 0;
+                len--;
+            }
 
             if (application_path_to_file(line_buffer, &tmp_file))
-                book_append(book_type, &tmp_file);
+                book_append(book, &tmp_file);
             else
                 RG_LOGW("Unknown path form: '%s'\n", line_buffer);
         }
@@ -137,10 +163,8 @@ static void book_load(book_type_t book_type)
     }
 }
 
-static void book_save(book_type_t book_type)
+static void book_save(book_t *book)
 {
-    book_t *book = &books[book_type];
-
     // FIXME: We should leverage cJSON here instead...
     FILE *fp = fopen(book->path, "w");
     if (!fp && rg_storage_mkdir(rg_dirname(book->path)))
@@ -149,18 +173,17 @@ static void book_save(book_type_t book_type)
     }
     if (fp)
     {
-        int remaining = book->max_items;
-        for (int i = book->count - 1; i >= 0; i--)
+        for (size_t i = 0; i < book->capacity; i++)
         {
             retro_file_t *file = &book->items[i];
-            if (file->is_valid && remaining-- > 0)
+            if (file->type != RETRO_TYPE_INVALID)
                 fprintf(fp, "%s/%s\n", file->folder, file->name);
         }
         fclose(fp);
     }
 }
 
-static void book_init(book_type_t book_type, const char *name, const char *desc, size_t max_items)
+static void book_init(book_type_t book_type, const char *name, const char *desc, size_t capacity)
 {
     book_t *book = &books[book_type];
     char path[RG_PATH_MAX + 1];
@@ -169,99 +192,91 @@ static void book_init(book_type_t book_type, const char *name, const char *desc,
 
     book->name = strdup(name);
     book->path = strdup(path);
+    book->capacity = capacity;
+    book->count = 0;
+    book->items = calloc(capacity + 1, sizeof(retro_file_t));
     book->tab = gui_add_tab(name, desc, book, event_handler);
     book->initialized = true;
-    book->max_items = max_items;
 
     if (book_type == BOOK_TYPE_RECENT)
     {
-        book->tab->listbox.sort_mode = SORT_ID_ASC;
+        book->tab->listbox.sort_mode = SORT_ID_DESC;
         book->tab->listbox.cursor = 0;
     }
 
-    book_load(book_type);
-    tab_refresh(book_type);
+    book_load(book);
+    tab_refresh(book);
 }
 
-
-retro_file_t *bookmark_find_first(book_type_t book_type, retro_app_t *app)
+retro_file_t *bookmark_find_by_app(book_type_t book_type, const retro_app_t *app)
 {
+    RG_ASSERT_ARG(book_type < BOOK_TYPE_COUNT && app != NULL);
+
     book_t *book = &books[book_type];
 
-    for (int i = 0; i < book->count; i++)
+    // Find the last entry (most recent)
+    for (int i = book->capacity - 1; i >= 0; --i)
     {
-        if (book->items[i].is_valid && (!app || book->items[i].app == app))
-        {
-            return &book->items[i];
-        }
+        if (book->items[i].type == RETRO_TYPE_INVALID)
+            continue;
+
+        if (app && book->items[i].app != app)
+            continue;
+
+        return &book->items[i];
     }
 
     return NULL;
 }
 
-bool bookmark_exists(book_type_t book, retro_file_t *file)
+bool bookmark_exists(book_type_t book_type, const retro_file_t *file)
 {
-    RG_ASSERT(file, "bad param");
+    RG_ASSERT_ARG(book_type < BOOK_TYPE_COUNT && file != NULL);
 
-    for (int i = 0; i < books[book].count; i++)
-    {
-        retro_file_t *entry = &books[book].items[i];
-        if (entry->is_valid && entry->folder == file->folder && !strcmp(entry->name, file->name))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return book_find(&books[book_type], file) != NULL;
 }
 
-bool bookmark_add(book_type_t book, retro_file_t *file)
+bool bookmark_add(book_type_t book_type, const retro_file_t *file)
 {
-    RG_ASSERT(file, "bad param");
-    // For most book types we want unique entries. I'd prefer to keep the old one and let the calling
-    // code decide what to do, but deleting the old entry is simpler for most book types who try
-    // to update something... For the RECENT type we also don't want to disturb the order
-    for (int i = 0; i < books[book].count; i++)
-    {
-        retro_file_t *entry = &books[book].items[i];
-        if (entry->is_valid && entry->folder == file->folder && !strcmp(entry->name, file->name))
-            entry->is_valid = false;
-    }
+    RG_ASSERT_ARG(book_type < BOOK_TYPE_COUNT && file != NULL);
+
+    book_t *book = &books[book_type];
+
+    for (retro_file_t *item; (item = book_find(book, file));)
+        item->type = RETRO_TYPE_INVALID;
 
     book_append(book, file);
-    tab_refresh(book);
     book_save(book);
+    tab_refresh(book);
 
     return true;
 }
 
-bool bookmark_remove(book_type_t book, retro_file_t *file)
+bool bookmark_remove(book_type_t book_type, const retro_file_t *file)
 {
-    RG_ASSERT(file, "bad param");
+    RG_ASSERT_ARG(book_type < BOOK_TYPE_COUNT && file != NULL);
 
+    book_t *book = &books[book_type];
     size_t found = 0;
 
-    for (int i = 0; i < books[book].count; i++)
+    for (retro_file_t *item; (item = book_find(book, file));)
     {
-        retro_file_t *entry = &books[book].items[i];
-        if (entry->is_valid && entry->folder == file->folder && !strcmp(entry->name, file->name))
-        {
-            entry->is_valid = false;
-            found++;
-        }
+        item->type = RETRO_TYPE_INVALID;
+        found++;
     }
 
     if (found == 0)
         return false;
 
-    tab_refresh(book);
+    book_repack(book);
     book_save(book);
+    tab_refresh(book);
 
     return true;
 }
 
 void bookmarks_init(void)
 {
-    book_init(BOOK_TYPE_FAVORITE, "favorite", "Favorites", 1000);
-    book_init(BOOK_TYPE_RECENT, "recent", "Recently played", 32);
+    book_init(BOOK_TYPE_FAVORITE, "favorite", "Favorites", 2000);
+    book_init(BOOK_TYPE_RECENT, "recent", "Recently played", 100);
 }

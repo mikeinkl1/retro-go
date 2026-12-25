@@ -3,30 +3,16 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 #include <cJSON.h>
 
 static cJSON *config_root = NULL;
+static bool safe_mode = false;
 
 
-static FILE *open_config_file(const char *name, const char *mode)
+static cJSON *json_root(const char *name, bool set_dirty)
 {
-    char pathbuf[RG_PATH_MAX];
-    snprintf(pathbuf, RG_PATH_MAX, "%s/%s.json", RG_BASE_PATH_CONFIG, name);
-    RG_LOGI("Opening %s for %s", pathbuf, mode);
-    FILE *fp = fopen(pathbuf, mode);
-    if (!fp)
-    {
-        rg_storage_mkdir(rg_dirname(pathbuf));
-        rg_storage_delete(pathbuf);
-        fp = fopen(pathbuf, mode);
-    }
-    return fp;
-}
-
-static cJSON *json_root(const char *name, bool mode)
-{
-    RG_ASSERT(config_root, "json_root called before settings were initialized!");
+    if (!config_root)
+        return NULL;
 
     if (name == NS_GLOBAL)
         name = "global";
@@ -45,17 +31,25 @@ static cJSON *json_root(const char *name, bool mode)
         branch = cJSON_AddObjectToObject(config_root, name);
         cJSON_AddStringToObject(branch, "namespace", name);
         cJSON_AddNumberToObject(branch, "changed", 0);
-        FILE *fp = open_config_file(name, "rb");
-        if (fp)
+        if (!safe_mode)
         {
-            fseek(fp, 0, SEEK_END);
-            long length = ftell(fp);
-            fseek(fp, 0, SEEK_SET);
-            char *buffer = calloc(1, length + 1);
-            if (fread(buffer, 1, length, fp))
-                cJSON_AddItemToObject(branch, "values", cJSON_Parse(buffer));
-            free(buffer);
-            fclose(fp);
+            char *data; size_t data_len;
+            char pathbuf[RG_PATH_MAX];
+            snprintf(pathbuf, RG_PATH_MAX, "%s/%s.json", RG_BASE_PATH_CONFIG, name);
+            if (rg_storage_read_file(pathbuf, (void **)&data, &data_len, 0))
+            {
+                cJSON *values = cJSON_Parse(data);
+                if (!values) // Parse failure, clean the markup and try again
+                    values = cJSON_Parse(rg_json_fixup(data));
+                if (values)
+                {
+                    RG_LOGI("Config file loaded: '%s'", pathbuf);
+                    cJSON_AddItemToObject(branch, "values", values);
+                }
+                else
+                    RG_LOGE("Config file parsing failed: '%s'", pathbuf);
+                free(data);
+            }
         }
     }
 
@@ -66,9 +60,9 @@ static cJSON *json_root(const char *name, bool mode)
         root = cJSON_AddObjectToObject(branch, "values");
     }
 
-    if (mode)
+    if (set_dirty)
     {
-       cJSON_SetNumberHelper(cJSON_GetObjectItem(branch, "changed"), 1);
+        cJSON_SetNumberHelper(cJSON_GetObjectItem(branch, "changed"), 1);
     }
 
     return root;
@@ -85,16 +79,17 @@ static void update_value(const char *section, const char *key, cJSON *new_value)
         cJSON_Delete(new_value);
 }
 
-void rg_settings_init(void)
+void rg_settings_init(bool _safe_mode)
 {
     config_root = cJSON_CreateObject();
+    safe_mode = _safe_mode;
     json_root(NS_GLOBAL, 0);
     json_root(NS_BOOT, 0);
 }
 
 void rg_settings_commit(void)
 {
-    if (!config_root)
+    if (!config_root || safe_mode)
         return;
 
     for (cJSON *branch = config_root->child; branch; branch = branch->next)
@@ -109,12 +104,14 @@ void rg_settings_commit(void)
         if (!buffer)
             continue;
 
-        FILE *fp = open_config_file(name, "wb");
-        if (fp)
+        size_t buffer_len = strlen(buffer) + 1;
+
+        char pathbuf[RG_PATH_MAX];
+        snprintf(pathbuf, RG_PATH_MAX, "%s/%s.json", RG_BASE_PATH_CONFIG, name);
+        if (rg_storage_write_file(pathbuf, buffer, buffer_len, 0) ||
+            (rg_storage_mkdir(rg_dirname(pathbuf)) && rg_storage_write_file(pathbuf, buffer, buffer_len, 0)))
         {
-            if (fputs(buffer, fp) >= 0)
-                cJSON_SetNumberHelper(cJSON_GetObjectItem(branch, "changed"), 0);
-            fclose(fp);
+            cJSON_SetNumberHelper(cJSON_GetObjectItem(branch, "changed"), 0);
         }
 
         cJSON_free(buffer);
@@ -127,14 +124,31 @@ void rg_settings_reset(void)
 {
     RG_LOGI("Clearing settings...\n");
     rg_storage_delete(RG_BASE_PATH_CONFIG);
-    cJSON_Delete(config_root);
-    config_root = cJSON_CreateObject();
+    rg_storage_mkdir(RG_BASE_PATH_CONFIG);
+    if (config_root)
+    {
+        cJSON_Delete(config_root);
+        config_root = cJSON_CreateObject();
+    }
+}
+
+bool rg_settings_get_boolean(const char *section, const char *key, bool default_value)
+{
+    cJSON *obj = cJSON_GetObjectItem(json_root(section, 0), key);
+    if (cJSON_IsNumber(obj)) // Backwards compatible with plain numbers
+        return obj->valueint != 0;
+    return cJSON_IsBool(obj) ? cJSON_IsTrue(obj) : default_value;
+}
+
+void rg_settings_set_boolean(const char *section, const char *key, bool value)
+{
+    update_value(section, key, cJSON_CreateBool(value));
 }
 
 double rg_settings_get_number(const char *section, const char *key, double default_value)
 {
     cJSON *obj = cJSON_GetObjectItem(json_root(section, 0), key);
-    return obj ? obj->valuedouble : default_value;
+    return cJSON_IsNumber(obj) ? obj->valuedouble : default_value;
 }
 
 void rg_settings_set_number(const char *section, const char *key, double value)
@@ -158,4 +172,9 @@ void rg_settings_set_string(const char *section, const char *key, const char *va
 void rg_settings_delete(const char *section, const char *key)
 {
     cJSON_DeleteItemFromObject(json_root(section, 1), key);
+}
+
+bool rg_settings_exists(const char *section, const char *key)
+{
+    return cJSON_GetObjectItem(json_root(section, 0), key) != NULL;
 }

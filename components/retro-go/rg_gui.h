@@ -4,20 +4,25 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "rg_image.h"
+#include "rg_surface.h"
+#include "rg_input.h"
 
 typedef enum
 {
-    RG_DIALOG_VOID,
     RG_DIALOG_INIT,
+    RG_DIALOG_UPDATE,
+
+    RG_DIALOG_FOCUS_GAINED,
+    RG_DIALOG_FOCUS_LOST,
+
+    RG_DIALOG_SELECT,
+    RG_DIALOG_CANCEL,
+    RG_DIALOG_REDRAW,
+    RG_DIALOG_VOID,
+
     RG_DIALOG_PREV,
     RG_DIALOG_NEXT,
     RG_DIALOG_ENTER,
-    RG_DIALOG_BACK,
-    RG_DIALOG_ALT,
-    RG_DIALOG_FOCUS,
-    RG_DIALOG_CLOSE,
-    RG_DIALOG_DISMISS,
 } rg_gui_event_t;
 
 enum
@@ -27,30 +32,48 @@ enum
     RG_TEXT_ALIGN_CENTER = (1 << 2),
     RG_TEXT_ALIGN_RIGHT  = (1 << 3),
     RG_TEXT_DUMMY_DRAW   = (1 << 4),
-    RG_TEXT_ALIGN_TOP    = (1 << 5),
-    RG_TEXT_ALIGN_MIDDLE = (1 << 6),
-    RG_TEXT_ALIGN_BOTTOM = (1 << 7),
-    RG_TEXT_NO_PADDING   = (1 << 8),
+    RG_TEXT_NO_PADDING   = (1 << 5),
+    RG_TEXT_BIGGER       = (1 << 6),
+    RG_TEXT_MONOSPACE    = (1 << 7),
 };
 
+enum
+{
+    RG_GUI_CENTER = 0xF18000,
+    RG_GUI_TOP    = 0xF28000,
+    RG_GUI_BOTTOM = 0xF38000,
+    RG_GUI_LEFT   = 0xF48000,
+    RG_GUI_RIGHT  = 0xF58000,
+};
+
+typedef struct __attribute__((packed))
+{
+    uint16_t code;      // Character codepoint
+    uint8_t yOffset;    // Bounding box vertical offset
+    uint8_t width;      // Bounding box width
+    uint8_t height;     // Bounding box height
+    uint8_t xOffset;    // Bounding box horizontal offset
+    uint8_t xDelta;     // Draw the next glyph after this width
+    uint8_t data[];     // Bitmap data of the glyph
+} rg_font_glyph_t;
+
 typedef struct
 {
-    uint8_t type;
-    uint8_t width; // In prop fonts this must be set to avg char width
-    uint8_t height;
-    uint8_t chars;
     char name[16];
-    uint8_t data[];
+    uint8_t type;   // 0=monospace, 1=proportional
+    uint8_t width;  // median width of glyphs
+    uint8_t height; // height of tallest glyph
+    size_t  chars;  // glyph count
+    uint8_t data[]; // stream of rg_font_glyph_t (end of list indicated by an entry with 0x0000 codepoint)
 } rg_font_t;
 
-// color must accept 0-0xFFFF and -1 (transparent)
-typedef int rg_color_t;
-
 typedef struct
 {
-    uint16_t width;
-    uint16_t height;
-} rg_rect_t;
+    const char *layout;
+    size_t columns;
+    size_t rows;
+    const char *label;
+} rg_keyboard_layout_t;
 
 typedef struct rg_gui_option_s rg_gui_option_t;
 typedef rg_gui_event_t (*rg_gui_callback_t)(rg_gui_option_t *, rg_gui_event_t);
@@ -64,49 +87,70 @@ struct rg_gui_option_s
     rg_gui_callback_t update_cb;
 };
 
-#define RG_DIALOG_FLAG_DISABLED  0 // (1 << 0)
-#define RG_DIALOG_FLAG_NORMAL    1 // (1 << 1)
-#define RG_DIALOG_FLAG_SKIP     -1 // (1 << 2)
+#define RG_DIALOG_FLAG_MODE_MASK 0x0F
+#define RG_DIALOG_FLAG_DISABLED  0x00
+#define RG_DIALOG_FLAG_NORMAL    0x01
+#define RG_DIALOG_FLAG_SKIP      0x02
+#define RG_DIALOG_FLAG_HIDDEN    0x03
 
-#define RG_DIALOG_CHOICE_LAST {0, NULL, NULL, 0, NULL}
+#define RG_DIALOG_FLAG_TYPE_MASK 0xF0
+#define RG_DIALOG_FLAG_MESSAGE   0x12
+#define RG_DIALOG_FLAG_SEPARATOR 0x22
+
 #define RG_DIALOG_SEPARATOR   {0, "----------", NULL, RG_DIALOG_FLAG_SKIP, NULL}
+#define RG_DIALOG_END         {0, NULL, NULL, 0, NULL}
+
+#define RG_DIALOG_CANCELLED -0x7654321
 
 #define TEXT_RECT(text, max) rg_gui_draw_text(-(max), 0, 0, (text), 0, 0, RG_TEXT_MULTILINE|RG_TEXT_DUMMY_DRAW)
 
 void rg_gui_init(void);
-void rg_gui_flush(void); // no effect if buffered = false
-void rg_gui_clear(rg_color_t color); // like rg_display_clear but takes gui screen buffering into account
-void rg_gui_set_buffered(bool buffered);
-bool rg_gui_set_font_type(int type);
-bool rg_gui_set_theme(const char *theme_name);
-rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, rg_color_t color_fg, rg_color_t color_bg, uint32_t flags);
-void rg_gui_copy_buffer(int left, int top, int width, int height, int stride, const void *buffer);
-void rg_gui_draw_rect(int x_pos, int y_pos, int width, int height, int border_size, rg_color_t border_color, rg_color_t fill_color);
-void rg_gui_draw_battery(int x_pos, int y_pos);
-void rg_gui_draw_radio(int x_pos, int y_pos);
-void rg_gui_draw_clock(int x_pos, int y_pos);
-void rg_gui_draw_dialog(const char *header, const rg_gui_option_t *options, int sel);
+void rg_gui_update_geometry(void);
+bool rg_gui_set_language_id(int index);
+void rg_gui_set_surface(rg_surface_t *surface);
+bool rg_gui_set_font(int index);
+bool rg_gui_set_theme(const char *name);
+const char *rg_gui_get_theme_name(void);
+rg_image_t *rg_gui_get_theme_image(const char *name);
+rg_color_t rg_gui_get_theme_color(const char *section, const char *key, rg_color_t default_value);
+rg_margins_t rg_gui_get_safe_area(void);
+void rg_gui_copy_buffer(int left, int top, int width, int height, int stride, const uint16_t *buffer, bool transparency);
+
+rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, // const rg_font_t *font,
+                           rg_color_t color_fg, rg_color_t color_bg, uint32_t flags);
+rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, size_t options_count, int sel);
+rg_rect_t rg_gui_draw_message(const char *format, ...);
+void rg_gui_draw_rect(int x_pos, int y_pos, int width, int height, int border_size,
+                      rg_color_t border_color, rg_color_t fill_color);
 void rg_gui_draw_image(int x_pos, int y_pos, int width, int height, bool resample, const rg_image_t *img);
+void rg_gui_draw_icons(void);
 void rg_gui_draw_hourglass(void); // This should be moved to system or display...
 void rg_gui_draw_status_bars(void);
+void rg_gui_draw_virtual_keyboard(int x_pos, int y_pos, const rg_keyboard_layout_t *map, int cursor_pos, bool partial_redraw);
+void rg_gui_draw_input_screen(const char *title, const char *message, const char *input_buffer,
+                              const rg_keyboard_layout_t *layout_ptr, int cursor_pos, bool partial_redraw);
 
-void rg_gui_show_info(const char *text, rg_color_t color, int timeout_ms);
-int  rg_gui_dialog(const char *title, const rg_gui_option_t *options, int selected_index);
+intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options, int selected_index);
 bool rg_gui_confirm(const char *title, const char *message, bool default_yes);
 void rg_gui_alert(const char *title, const char *message);
-char *rg_gui_file_picker(const char *title, const char *path, bool (*validator)(const char *path));
+char *rg_gui_file_picker(const char *title, const char *path, bool (*validator)(const char *path), bool browse_tree, bool none_option);
+char *rg_gui_input_str(const char *title, const char *message, const char *default_value);
+int rg_gui_input_char(const rg_keyboard_layout_t *map);
 
-int rg_gui_savestate_menu(const char *title, const char *rom_path, bool quick_return);
-int rg_gui_options_menu(void);
-int rg_gui_game_menu(void);
-int rg_gui_about_menu(const rg_gui_option_t *extra_options);
-int rg_gui_debug_menu(const rg_gui_option_t *extra_options);
+int rg_gui_savestate_menu(const char *title, const char *rom_path);
+void rg_gui_options_menu(void);
+void rg_gui_game_menu(void);
+void rg_gui_about_menu(void);
+void rg_gui_debug_menu(void);
+
+// Creates a 565LE color from C_RGB(255, 255, 255)
+#define C_RGB(r, g, b) ((((r) >> 3) << 11) | (((g) >> 2) << 5) | (((b) & 0x1F)))
 
 /* -------------------------------------------------------------------------------- */
 /* -- µGUI COLORS                                                                -- */
 /* -- Source: http://www.rapidtables.com/web/color/RGB_Color.htm                 -- */
 /* -------------------------------------------------------------------------------- */
-enum colors565
+enum colors565 // rg_color_t
 {
     C_MAROON                   = 0x8000,
     C_DARK_RED                 = 0x8800,
@@ -247,6 +291,7 @@ enum colors565
     C_GAINSBORO                = 0xDEDB,
     C_WHITE_SMOKE              = 0xF7BE,
     C_WHITE                    = 0xFFFF,
-    // C_TRANSPARENT              = -1,
-    C_TRANSPARENT              = C_MAGENTA,
+
+    C_TRANSPARENT = C_MAGENTA, // -1,
+    C_NONE = -2,
 };

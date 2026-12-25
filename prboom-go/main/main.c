@@ -41,19 +41,19 @@
 #include <midifile.h>
 #include <oplplayer.h>
 #include <rg_system.h>
-
-// 22050 reduces perf by almost 15% but 11025 sounds awful on the G32...
-#ifdef RG_TARGET_MRGC_G32
-#define AUDIO_SAMPLE_RATE 22050
-#else
-#define AUDIO_SAMPLE_RATE 11025
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
 #endif
+
+#define AUDIO_SAMPLE_RATE 22050
 
 #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / TICRATE + 1)
 #define NUM_MIX_CHANNELS 8
 
-static rg_video_update_t update;
+static rg_surface_t *update;
 static rg_app_t *app;
+
+static const char *doom_argv[10];
 
 // Expected variables by doom
 int snd_card = 1, mus_card = 1;
@@ -116,10 +116,9 @@ static rg_gui_event_t gamma_update_cb(rg_gui_option_t *option, rg_gui_event_t ev
     if (gamma != usegamma)
     {
         usegamma = gamma;
-        I_SetPalette(current_palette);
-        rg_display_queue_update(&update, NULL);
         rg_settings_set_number(NS_APP, SETTING_GAMMA, gamma);
-        usleep(50000);
+        I_SetPalette(current_palette);
+        return RG_DIALOG_REDRAW;
     }
 
     sprintf(option->value, "%d/%d", gamma, max);
@@ -140,8 +139,8 @@ void I_UpdateNoBlit(void)
 
 void I_FinishUpdate(void)
 {
-    rg_display_queue_update(&update, NULL);
-    rg_display_sync(); // Wait for update->buffer to be released
+    rg_display_submit(update, 0);
+    rg_display_sync(true); // Wait for update->buffer to be released
 }
 
 bool I_StartDisplay(void)
@@ -158,7 +157,7 @@ void I_SetPalette(int pal)
 {
     uint16_t *palette = V_BuildPalette(pal, 16);
     for (int i = 0; i < 256; i++)
-        update.palette[i] = palette[i] << 8 | palette[i] >> 8;
+        update->palette[i] = palette[i] << 8 | palette[i] >> 8;
     Z_Free(palette);
     current_palette = pal;
 }
@@ -174,15 +173,13 @@ void I_InitGraphics(void)
     }
 
     // Main screen uses internal ram for speed
-    screens[0].data = update.buffer;
+    screens[0].data = update->data;
     screens[0].not_on_heap = true;
 
     // statusbar
     screens[4].width = SCREENWIDTH;
     screens[4].height = (ST_SCALED_HEIGHT + 1);
     screens[4].byte_pitch = SCREENWIDTH;
-
-    rg_display_set_source_format(SCREENWIDTH, SCREENHEIGHT, 0, 0, SCREENWIDTH, RG_PIXEL_PAL565_BE);
 }
 
 int I_GetTimeMS(void)
@@ -197,7 +194,12 @@ int I_GetTime(void)
 
 void I_uSleep(unsigned long usecs)
 {
-    usleep(usecs);
+    rg_usleep(usecs);
+}
+
+void I_SafeExit(int rc)
+{
+    rg_system_exit();
 }
 
 const char *I_DoomExeDir(void)
@@ -246,7 +248,7 @@ int I_StartSound(int sfxid, int channel, int vol, int sep, int pitch, int priori
 
     channel_t *chan = &channels[slot];
     chan->sfx = sfx[sfxid];
-    chan->factor = (float)chan->sfx->samplerate / AUDIO_SAMPLE_RATE;
+    chan->factor = (float)chan->sfx->samplerate / snd_samplerate;
     chan->pos = 0;
 
     return slot;
@@ -276,18 +278,24 @@ static void soundTask(void *arg)
 {
     while (1)
     {
-        int16_t *audioBuffer = (int16_t *)mixbuffer;
-        int16_t *audioBufferEnd = audioBuffer + AUDIO_BUFFER_LENGTH * 2;
-        int16_t stream[2];
+        bool haveMusic = snd_MusicVolume > 0 && musicPlaying;
+        bool haveSFX = snd_SfxVolume > 0 && I_AnySoundStillPlaying();
 
-        while (audioBuffer < audioBufferEnd)
+        if (haveMusic)
         {
-            int totalSample = 0;
-            int totalSources = 0;
-            int sample;
+            music_player->render(mixbuffer, AUDIO_BUFFER_LENGTH);
+        }
 
-            if (snd_SfxVolume > 0)
+        if (haveSFX)
+        {
+            int16_t *audioBuffer = (int16_t *)mixbuffer;
+            int16_t *audioBufferEnd = audioBuffer + AUDIO_BUFFER_LENGTH * 2;
+            while (audioBuffer < audioBufferEnd)
             {
+                int totalSample = 0;
+                int totalSources = 0;
+                int sample;
+
                 for (int i = 0; i < NUM_MIX_CHANNELS; i++)
                 {
                     channel_t *chan = &channels[i];
@@ -309,30 +317,29 @@ static void soundTask(void *arg)
 
                 totalSample <<= 7;
                 totalSample /= (16 - snd_SfxVolume);
-            }
 
-            if (musicPlaying && snd_MusicVolume > 0)
-            {
-                music_player->render(&stream, 1); // It returns 2 (stereo) 16bits values per sample
-                sample = stream[0]; // [0] and [1] are the same value
-                if (sample > 0)
+                if (haveMusic)
                 {
-                    totalSample += sample / (16 - snd_MusicVolume);
-                    if (totalSources == 0)
-                        totalSources = 1;
+                    totalSample += *audioBuffer;
+                    totalSources += (totalSources == 0);
                 }
+
+                if (totalSources > 0)
+                    totalSample /= totalSources;
+
+                if (totalSample > 32767)
+                    totalSample = 32767;
+                else if (totalSample < -32768)
+                    totalSample = -32768;
+
+                *audioBuffer++ = totalSample;
+                *audioBuffer++ = totalSample;
             }
+        }
 
-            if (totalSources > 0)
-                totalSample /= totalSources;
-
-            if (totalSample > 32767)
-                totalSample = 32767;
-            else if (totalSample < -32768)
-                totalSample = -32768;
-
-            *audioBuffer++ = totalSample;
-            *audioBuffer++ = totalSample;
+        if (!haveMusic && !haveSFX)
+        {
+            memset(mixbuffer, 0, sizeof(mixbuffer));
         }
 
         rg_audio_submit(mixbuffer, AUDIO_BUFFER_LENGTH);
@@ -350,7 +357,7 @@ void I_InitSound(void)
     music_player->init(snd_samplerate);
     music_player->setvolume(snd_MusicVolume);
 
-    rg_task_create("doom_sound", &soundTask, NULL, 2048, 5, 1);
+    rg_task_create("doom_sound", &soundTask, NULL, 2048, RG_TASK_PRIORITY_2, 1);
 }
 
 void I_ShutdownSound(void)
@@ -423,11 +430,13 @@ void I_StartTic(void)
     {
         if (joystick & RG_KEY_OPTION)
         {
+            Z_FreeTags(PU_CACHE, PU_CACHE); // At this point the heap is usually full. Let's reclaim some!
             rg_gui_options_menu();
             changed = 0;
         }
         else if (rg_menu_delay++ == TICRATE / 2)
         {
+            Z_FreeTags(PU_CACHE, PU_CACHE); // At this point the heap is usually full. Let's reclaim some!
             rg_gui_game_menu();
         }
         realtic_clock_rate = app->speed * 100;
@@ -468,7 +477,7 @@ void I_Init(void)
 static bool screenshot_handler(const char *filename, int width, int height)
 {
     Z_FreeTags(PU_CACHE, PU_CACHE); // At this point the heap is usually full. Let's reclaim some!
-	return rg_display_save_frame(filename, &update, width, height);
+	return rg_surface_save_image_file(update, filename, width, height);
 }
 
 static bool save_state_handler(const char *filename)
@@ -497,15 +506,28 @@ static void event_handler(int event, void *arg)
         Z_FreeTags(0, PU_MAX);
         rg_audio_set_mute(true);
     }
-    return;
+    else if (event == RG_EVENT_REDRAW)
+    {
+        rg_display_submit(update, 0);
+    }
 }
 
 bool is_iwad(const char *path)
 {
-    FILE *fp = fopen(path, "rb");
-    bool valid = fp && fgetc(fp) == 'I' && fgetc(fp) == 'W';
-    fclose(fp);
-    return valid;
+    char header[16] = {0};
+    void *data = &header;
+    size_t data_len = 16;
+    if (rg_extension_match(path, "zip"))
+        rg_storage_unzip_file(path, NULL, &data, &data_len, RG_FILE_USER_BUFFER);
+    else
+        rg_storage_read_file(path, &data, &data_len, RG_FILE_USER_BUFFER);
+    return header[0] == 'I' && header[1] == 'W';
+}
+
+static void options_handler(rg_gui_option_t *dest)
+{
+    *dest++ = (rg_gui_option_t){0, _("Gamma Boost"), "-", RG_DIALOG_FLAG_NORMAL, &gamma_update_cb};
+    *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
 void app_main()
@@ -516,46 +538,48 @@ void app_main()
         .reset = &reset_handler,
         .screenshot = &screenshot_handler,
         .event = &event_handler,
-    };
-    const rg_gui_option_t options[] = {
-        {0, "Gamma Boost", "0/5", 1, &gamma_update_cb},
-        RG_DIALOG_CHOICE_LAST
+        .options = &options_handler,
     };
 
-    app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, options);
-    app->refreshRate = TICRATE;
+    app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
+    rg_system_set_tick_rate(TICRATE);
 
-    update.buffer = rg_alloc(SCREENHEIGHT*SCREENWIDTH, MEM_FAST);
+    SCREENWIDTH = RG_MIN(rg_display_get_width(), MAX_SCREENWIDTH);
+    SCREENHEIGHT = RG_MIN(rg_display_get_height(), MAX_SCREENHEIGHT);
 
-    const char *save = RG_BASE_PATH_SAVES "/doom";
+    update = rg_surface_create(SCREENWIDTH, SCREENHEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
+
     const char *iwad = NULL;
     const char *pwad = NULL;
-    FILE *fp;
 
-    if ((fp = fopen(app->romPath, "rb")))
-    {
-        if (fgetc(fp) == 'P')
-            pwad = app->romPath;
-        else
-            iwad = app->romPath;
-        fclose(fp);
-    }
+    if (is_iwad(app->romPath))
+        iwad = app->romPath;
+    else
+        pwad = app->romPath;
 
     if (!iwad)
-        iwad = rg_gui_file_picker("Select WAD file", I_DoomExeDir(), is_iwad);
-
-    if (pwad)
     {
-        myargv = (const char *[]){"doom", "-save", save, "-iwad", iwad, "-file", pwad};
-        myargc = 7;
-    }
-    else
-    {
-        myargv = (const char *[]){"doom", "-save", save, "-iwad", iwad};
-        myargc = 5;
+        iwad = rg_gui_file_picker("Select IWAD file", I_DoomExeDir(), is_iwad, false, false) ?: "";
+        rg_gui_draw_hourglass(); // Redraw hourglass to indicate loading...
     }
 
-    rg_display_clear(C_BLACK);
+    myargv = doom_argv;
+    myargc = pwad ? 7 : 5;
+    doom_argv[0] = "doom";
+    doom_argv[1] = "-save";
+    doom_argv[2] = RG_BASE_PATH_SAVES "/doom";
+    doom_argv[3] = "-iwad";
+    doom_argv[4] = iwad;
+    doom_argv[5] = "-file";
+    doom_argv[6] = pwad;
+    doom_argv[myargc] = 0;
+
+#ifdef ESP_PLATFORM
+    // Some things might be nice to place in internal RAM, but I do not have time to find such
+    // structures. So for now, prefer external RAM for most things except the framebuffer which
+    // is allocated above.
+    heap_caps_malloc_extmem_enable(0);
+#endif
 
     Z_Init();
     D_DoomMain();

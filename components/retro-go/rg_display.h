@@ -5,26 +5,10 @@
 
 typedef enum
 {
-    RG_UPDATE_EMPTY = 0,
-    RG_UPDATE_FULL,
-    RG_UPDATE_PARTIAL,
-    RG_UPDATE_ERROR,
-} rg_update_t;
-
-typedef enum
-{
-    RG_DISPLAY_UPDATE_PARTIAL = 0,
-    RG_DISPLAY_UPDATE_FULL,
-    // RG_DISPLAY_UPDATE_INTERLACE,
-    // RG_DISPLAY_UPDATE_SMART,
-    RG_DISPLAY_UPDATE_COUNT,
-} display_update_t;
-
-typedef enum
-{
     RG_DISPLAY_SCALING_OFF = 0, // No scaling, center image on screen
     RG_DISPLAY_SCALING_FIT,     // Scale and preserve aspect ratio
-    RG_DISPLAY_SCALING_FILL,    // Scale and stretch to fill screen
+    RG_DISPLAY_SCALING_FULL,    // Scale and stretch to fill screen
+    RG_DISPLAY_SCALING_ZOOM,  // Custom zoom and preserve aspect ratio
     RG_DISPLAY_SCALING_COUNT
 } display_scaling_t;
 
@@ -46,20 +30,16 @@ typedef enum
     RG_DISPLAY_ROTATION_COUNT,
 } display_rotation_t;
 
+typedef enum
+{
+    RG_DISPLAY_BACKLIGHT_MIN = 1,
+    RG_DISPLAY_BACKLIGHT_MAX = 100,
+} display_backlight_t;
+
 enum
 {
-    // These are legacy flags, don't use them. Still needed for now
-    RG_PIXEL_565 = 0b0000, // 16bit 565
-    RG_PIXEL_555 = 0b0010, // 16bit 555
-    RG_PIXEL_PAL = 0b0001, // Use palette
-    RG_PIXEL_BE = 0b0000,  // big endian
-    RG_PIXEL_LE = 0b0100,  // little endian
-
-    // These are the ones that should be used by applications:
-    RG_PIXEL_565_BE = RG_PIXEL_565 | RG_PIXEL_BE,
-    RG_PIXEL_565_LE = RG_PIXEL_565 | RG_PIXEL_LE,
-    RG_PIXEL_PAL565_BE = RG_PIXEL_565 | RG_PIXEL_BE | RG_PIXEL_PAL,
-    RG_PIXEL_PAL565_LE = RG_PIXEL_565 | RG_PIXEL_LE | RG_PIXEL_PAL,
+    RG_DISPLAY_WRITE_NOSYNC = (1 << 0),
+    RG_DISPLAY_WRITE_NOSWAP = (1 << 1),
 };
 
 typedef struct
@@ -67,80 +47,72 @@ typedef struct
     display_rotation_t rotation;
     display_scaling_t scaling;
     display_filter_t filter;
-    display_update_t update_mode;
-    int backlight;
+    display_backlight_t backlight;
+    char *border_file;
+    double custom_zoom;
 } rg_display_config_t;
 
 typedef struct
 {
     int32_t totalFrames;
     int32_t fullFrames;
-    int64_t busyTime; // This is only time spent blocking the main task
+    int32_t partFrames;
+    int64_t blockTime;
+    int64_t busyTime;
 } rg_display_counters_t;
 
 typedef struct
 {
+    const char *name;                                               // Driver name
+    bool (*init)(void);                                             // Init the display
+    bool (*deinit)(void);                                           // Deinit the display
+    bool (*sync)(void);                                             // Pause until all data has been flushed
+    bool (*set_backlight)(float percent);                           // Set backlight 0.0 - 1.0
+    bool (*set_window)(int left, int top, int width, int height);   // Set draw window
+    uint16_t *(*get_buffer)(size_t length);                         // Get a DMA-capable buffer to write pixels to and send via send_buffer
+    bool (*send_buffer)(uint16_t *buffer, size_t length);           // Send data to display (buffer MUST be acquired via get_buffer)
+    // bool (*write)(int left, int top, int width, int height, int pitch, const uint16_t data);
+} rg_display_driver_t;
+
+typedef struct
+{
     struct
     {
-        int width;
-        int height;
+        int real_width, real_height; // Real physical resolution
+        int width, height; // Visible resolution (minus margins)
+        struct {int left, top, right, bottom;} margins;
         int format;
     } screen;
     struct
     {
-        int width;
-        int height;
-        int x_pos;
-        int y_pos;
-        int x_inc;
-        int y_inc;
+        int top, left;
+        int width, height;
+        float step_x, step_y;
+        bool filter_x, filter_y;
     } viewport;
     struct
     {
-        int width;
-        int height;
-        int stride;
-        int offset;
-        int pixlen;
-        int crop_h;
-        int crop_v;
-        int format;
+        int width, height;
     } source;
     bool changed;
 } rg_display_t;
 
-typedef struct
-{
-    short left;   // int32_t left:10;
-    short width;  // int32_t width:10;
-    short repeat; // int32_t repeat:10;
-} rg_line_diff_t;
-
-typedef struct
-{
-    rg_update_t type;
-    void *buffer;          // Should be at least height*stride bytes. expects uint8_t * | uint16_t *
-    uint16_t palette[256]; // Used in RG_PIXEL_PAL is set
-    rg_line_diff_t diff[256];
-} rg_video_update_t;
+#include "rg_surface.h"
 
 void rg_display_init(void);
 void rg_display_deinit(void);
-void rg_display_write(int left, int top, int width, int height, int stride,
-                      const uint16_t *buffer); // , bool little_endian);
+void rg_display_write_rect(int left, int top, int width, int height, int stride, const uint16_t *buffer, uint32_t flags);
+void rg_display_clear_rect(int left, int top, int width, int height, uint16_t color_le);
+void rg_display_clear_except(int left, int top, int width, int height, uint16_t color_le);
 void rg_display_clear(uint16_t color_le);
-void rg_display_sync(void);
-bool rg_display_is_busy(void);
+bool rg_display_sync(bool block);
 void rg_display_force_redraw(void);
-bool rg_display_save_frame(const char *filename, const rg_video_update_t *frame, int width, int height);
-void rg_display_set_source_format(int width, int height, int crop_h, int crop_v, int stride, int format);
-
-rg_update_t rg_display_submit(/*const*/ rg_video_update_t *update, const rg_video_update_t *previousUpdate);
-#define rg_display_queue_update rg_display_submit
+void rg_display_submit(const rg_surface_t *update, uint32_t flags);
 
 rg_display_counters_t rg_display_get_counters(void);
-rg_display_config_t rg_display_get_config(void);
 const rg_display_t *rg_display_get_info(void);
+int rg_display_get_width(void);
+int rg_display_get_height(void);
 
 void rg_display_set_scaling(display_scaling_t scaling);
 display_scaling_t rg_display_get_scaling(void);
@@ -148,7 +120,9 @@ void rg_display_set_filter(display_filter_t filter);
 display_filter_t rg_display_get_filter(void);
 void rg_display_set_rotation(display_rotation_t rotation);
 display_rotation_t rg_display_get_rotation(void);
-void rg_display_set_backlight(int percent);
-int rg_display_get_backlight(void);
-void rg_display_set_update_mode(display_update_t update);
-display_update_t rg_display_get_update_mode(void);
+void rg_display_set_backlight(display_backlight_t percent);
+display_backlight_t rg_display_get_backlight(void);
+void rg_display_set_border(const char *filename);
+char *rg_display_get_border(void);
+void rg_display_set_custom_zoom(double factor);
+double rg_display_get_custom_zoom(void);

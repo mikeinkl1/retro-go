@@ -1,3 +1,117 @@
+# Retro-Go 1.46 (2025-11-07)
+- Launcher: Added virtual keyboard to manage wifi networks
+- Launcher: Diacritics are now correctly shown in filenames
+- All: Overclock works better (original esp32 only)
+- All: German translations has been added
+- All: On-screen low battery indicator
+
+
+# Retro-Go 1.45 (2025-07-27)
+- SMS/GG: Fixe broken inputs in many games since 1.40 (#198)
+- SNES: Increased max supported ROM size on some devices
+- Launcher: Fixed network status in options menu
+- All: Improved D-PAD input accuracy on some devices
+- All: French translation now has accents
+- New device support: LILYGO T-Deck Plus
+- New device support: Null Nano by Ampersand
+- New device support: crokpocket
+- New device support: VMU
+
+
+# Retro-Go 1.44 (2025-02-03)
+- SNES: Larger ROMs are now supported (on devices with enough memory)
+- All: User interface is now multi-language (currently english and french)!
+- New device support: Retro-Ruler
+- New device support: Byteboi rev.1
+- New device support: Rachel ESP32
+
+
+# Retro-Go 1.43 (2024-09-02)
+- All: Added ZIP support (large 4MB+ GBC roms not supported unfortunately)
+- Launcher: Added menu option to pre-compute all CRC32s (for cover art)
+- Launcher: Officially support name-based cover art (eg: `/covers/nes/game name.png`)
+- Launcher: Improved responsiveness when cover art/save preview is enabled
+- Launcher: Added network status/details in wifi dialog
+
+
+# Retro-Go 1.42 (2024-06-05)
+- PCE: Fixed out-of-bounds VCE regs access (Crash in Raiden, probably others)
+- NES: Fixed panic in some games (Snow Brothers, Chip'n'Dale, probably others)
+- Launcher: Fixed stability issues when cycling through all tabs
+
+
+# Retro-Go 1.41 (2024-04-16)
+- MSX: Added fMSX emulator
+- COL: Added virtual keyboard so that more games work
+- COL: Fixed savestates not working
+- All: Improved scaling; you can now zoom to any size you want!
+- All: Eliminated battery icon flicker
+- All: Added overclock option in the debug menu (need feedback before making it permanent)
+
+
+# Retro-Go 1.40 (2024-02-27)
+- NES: Added sound emulation to mapper 19 (Pacman Championship Edition)
+- NES: Added 2KB CHR support to mapper 64 (Rolling Thunder)
+- NES: Fixed Battletoads (now works past level 2 but there's still occasional jitter)
+- NES: Fixed Battletoads Double Dragon (freezing)
+- NES: Fixed Teenage Mutant Ninja Turtles 3 (HUD jumping around in level 2)
+- NES: Fixed other minor glitching in mapper 4 (MMC3) games
+- NES: Fixed text garbled in Gun-Nac
+- COL: Added palette selector (also for SG-1000)
+- COL: Added support for SGM
+- All: Added support for custom scaling dimensions
+- All: Added border support (to replace black bars when not using full screen scaling)
+- All: Fixed savestate wouldn't be loaded on next boot after saving
+- All: Fixed partial screen updating sometimes caused artifacts
+- Launcher: Long file names are now working correctly (though still not recommended)
+
+
+# Retro-Go 1.39 (2023-??-??)
+- Launcher: Reject names that are too long instead of being weird
+- Theming support is now tested and documented
+- Added DAC pinout for ODROID-GO
+
+
+# Retro-Go 1.38.1 (2023-04-02)
+- GBC: Added switch to disable RTC sync with system time
+- Launcher: Fixed crash when files without extensions were present
+
+
+# Retro-Go 1.38 (2023-03-28)
+- GBC: Added support for MBC30 (For Pokemon Crystal romhacks)
+- Launcher: Added a new scroll behavior (Options -> Scroll mode)
+
+
+# Retro-Go 1.37 (2022-12-30)
+- SNES: Fixed controls menu labels
+- GEN: Small performance improvement
+- Launcher: Added tool to download updates
+
+
+# Retro-Go 1.36.3 (2022-12-14)
+- SNES: Fixed freeze in controls menu (hopefully for real this time...)
+
+
+# Retro-Go 1.36.2 (2022-12-07)
+- SNES: Fixed crash in controls menu
+- Launcher: Start wifi access point
+
+
+# Retro-Go 1.36.1 (2022-11-29)
+- Fixed MRGC/esplay builds
+
+
+# Retro-Go 1.36 (2022-11-28)
+- GBC: Fixed Pokemon Trading Card Game
+- SNES: Added support for ROMs with extra headers
+- SNES: Added low pass filter toggle
+- GEN: Added support for interleaved ROMs
+- Lynx: Changed samplerate to fix some audio issues
+- Launcher: Fixed recently played list
+- Wifi and WebUI improvements
+- Improved recovery mode reliability
+
+
 # Retro-Go 1.35 (2022-10-18)
 - SNES: New Snes9x port (based on 2005 version) with sound!
 - GEN: Improved compatibility (updated from bzhxx's upstream)

@@ -2,15 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Gwenesis Emulator */
-#include "m68k.h"
-#include "z80inst.h"
-#include "ym2612.h"
-#include "gwenesis_bus.h"
-#include "gwenesis_io.h"
-#include "gwenesis_vdp.h"
-#include "gwenesis_savestate.h"
-#include "gwenesis_sn76489.h"
+#include <gwenesis.h>
 
 #define AUDIO_SAMPLE_RATE (53267)
 #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 60 + 1)
@@ -27,26 +19,20 @@ int16_t gwenesis_ym2612_buffer[AUDIO_BUFFER_LENGTH];
 int ym2612_index;
 int ym2612_clock;
 
-static rg_video_update_t updates[2];
-static rg_video_update_t *currentUpdate = &updates[0];
-
-static rg_app_t *app;
-
-static bool yfm_enabled = true;
-static bool yfm_resample = true;
-static bool z80_enabled = true;
-static bool sn76489_enabled = true;
-static int frameskip = 3;
-
 static FILE *savestate_fp = NULL;
 static int savestate_errors = 0;
 
+static bool yfm_enabled = true;
+static bool z80_enabled = true;
+static bool sn76489_enabled = true;
+
+static rg_surface_t *updates[2];
+static rg_surface_t *currentUpdate;
+static rg_app_t *app;
+
 static const char *SETTING_YFM_EMULATION = "yfm_enable";
-static const char *SETTING_YFM_RESAMPLE = "sampling";
 static const char *SETTING_Z80_EMULATION = "z80_enable";
 static const char *SETTING_SN76489_EMULATION = "sn_enable";
-static const char *SETTING_FRAMESKIP = "frameskip";
-
 // --- MAIN
 
 typedef struct {
@@ -129,7 +115,7 @@ static rg_gui_event_t yfm_update_cb(rg_gui_option_t *option, rg_gui_event_t even
         yfm_enabled = !yfm_enabled;
         rg_settings_set_number(NS_APP, SETTING_YFM_EMULATION, yfm_enabled);
     }
-    strcpy(option->value, yfm_enabled ? "On " : "Off");
+    strcpy(option->value, yfm_enabled ? _("On") : _("Off"));
 
     return RG_DIALOG_VOID;
 }
@@ -141,7 +127,7 @@ static rg_gui_event_t sn76489_update_cb(rg_gui_option_t *option, rg_gui_event_t 
         sn76489_enabled = !sn76489_enabled;
         rg_settings_set_number(NS_APP, SETTING_SN76489_EMULATION, sn76489_enabled);
     }
-    strcpy(option->value, sn76489_enabled ? "On " : "Off");
+    strcpy(option->value, sn76489_enabled ? _("On") : _("Off"));
 
     return RG_DIALOG_VOID;
 }
@@ -153,41 +139,14 @@ static rg_gui_event_t z80_update_cb(rg_gui_option_t *option, rg_gui_event_t even
         z80_enabled = !z80_enabled;
         rg_settings_set_number(NS_APP, SETTING_Z80_EMULATION, z80_enabled);
     }
-    strcpy(option->value, z80_enabled ? "On " : "Off");
-
-    return RG_DIALOG_VOID;
-}
-
-static rg_gui_event_t sampling_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
-{
-    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
-    {
-        yfm_resample = !yfm_resample;
-        rg_settings_set_number(NS_APP, SETTING_YFM_RESAMPLE, yfm_resample);
-        rg_audio_set_sample_rate(yfm_resample ? 26634 : 53267);
-    }
-    strcpy(option->value, yfm_resample ? "On " : "Off");
-
-    return RG_DIALOG_VOID;
-}
-
-static rg_gui_event_t frameskip_cb(rg_gui_option_t *option, rg_gui_event_t event)
-{
-    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
-    {
-        frameskip += (event == RG_DIALOG_PREV) ? -1 : 1;
-        frameskip = RG_MAX(frameskip, 1);
-        rg_settings_set_number(NS_APP, SETTING_FRAMESKIP, frameskip);
-    }
-
-    sprintf(option->value, "%d", frameskip);
+    strcpy(option->value, z80_enabled ? _("On") : _("Off"));
 
     return RG_DIALOG_VOID;
 }
 
 static bool screenshot_handler(const char *filename, int width, int height)
 {
-    return rg_display_save_frame(filename, currentUpdate, width, height);
+    return rg_surface_save_image_file(currentUpdate, filename, width, height);
 }
 
 static bool save_state_handler(const char *filename)
@@ -222,6 +181,22 @@ static bool reset_handler(bool hard)
     return true;
 }
 
+static void event_handler(int event, void *arg)
+{
+    if (event == RG_EVENT_REDRAW)
+    {
+        rg_display_submit(currentUpdate, 0);
+    }
+}
+
+static void options_handler(rg_gui_option_t *dest)
+{
+    *dest++ = (rg_gui_option_t){0, _("YM2612 audio "), "-", RG_DIALOG_FLAG_NORMAL, &yfm_update_cb};
+    *dest++ = (rg_gui_option_t){0, _("SN76489 audio"), "-", RG_DIALOG_FLAG_NORMAL, &sn76489_update_cb};
+    *dest++ = (rg_gui_option_t){0, _("Z80 emulation"), "-", RG_DIALOG_FLAG_NORMAL, &z80_update_cb};
+    *dest++ = (rg_gui_option_t)RG_DIALOG_END;
+}
+
 void app_main(void)
 {
     const rg_handlers_t handlers = {
@@ -229,44 +204,42 @@ void app_main(void)
         .saveState = &save_state_handler,
         .reset = &reset_handler,
         .screenshot = &screenshot_handler,
-    };
-    const rg_gui_option_t options[] = {
-        {1, "YFM emulation", "On", 1, &yfm_update_cb},
-        {1, "SN76489 emulation", "On", 1, &sn76489_update_cb},
-        // {2, "Down sampling", "On", 1, &sampling_update_cb},
-        {3, "Z80 emulation", "On", 1, &z80_update_cb},
-		{2, "Frameskip", "", 1, &frameskip_cb},
-        RG_DIALOG_CHOICE_LAST
+        .event = &event_handler,
+        .options = &options_handler,
     };
 
-    app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, options);
+    app = rg_system_init(AUDIO_SAMPLE_RATE / 2, &handlers, NULL);
 
     yfm_enabled = rg_settings_get_number(NS_APP, SETTING_YFM_EMULATION, 1);
-    sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 1);
-    // yfm_resample = rg_settings_get_number(NS_APP, SETTING_YFM_RESAMPLE, 1);
+    sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 0);
     z80_enabled = rg_settings_get_number(NS_APP, SETTING_Z80_EMULATION, 1);
-    frameskip = rg_settings_get_number(NS_APP, SETTING_FRAMESKIP, frameskip);
+
+    updates[0] = rg_surface_create(320, 241, RG_PIXEL_PAL565_BE, MEM_FAST);
+    // updates[1] = rg_surface_create(320, 241, RG_PIXEL_PAL565_BE, MEM_FAST);
+    currentUpdate = updates[0];
+
+    // This is a hack because our new surface format doesn't yet support overdraw space easily
+    updates[0]->data += 160;
+    updates[0]->height = 240;
+    // updates[1]->data += 160;
+    // updates[1]->height = 240;
 
     VRAM = rg_alloc(VRAM_MAX_SIZE, MEM_FAST);
 
-    updates[0].buffer = rg_alloc(320 * 240, MEM_FAST);
-    // updates[1].buffer = rg_alloc(320 * 240 * 2, MEM_FAST);
-
-    // rg_task_create("gen_sound", &sound_task, NULL, 2048, 7, 1);
-    // rg_audio_set_sample_rate(yfm_resample ? 26634 : 53267);
-    rg_audio_set_sample_rate(26634);
-
     RG_LOGI("Genesis start\n");
 
-    FILE *fp = fopen(app->romPath, "rb");
-    if (!fp)
-        RG_PANIC("Rom load failed");
-    fseek(fp, 0, SEEK_END);
-    size_t rom_size = ftell(fp);
-    void *rom_data = malloc((rom_size & ~0xFFFF) + 0x10000);
-    fseek(fp, 0, SEEK_SET);
-    fread(rom_data, 1, rom_size, fp);
-    fclose(fp);
+    size_t rom_size;
+    void *rom_data;
+
+    if (rg_extension_match(app->romPath, "zip"))
+    {
+        if (!rg_storage_unzip_file(app->romPath, NULL, &rom_data, &rom_size, RG_FILE_ALIGN_64KB))
+            RG_PANIC("ROM file unzipping failed!");
+    }
+    else if (!rg_storage_read_file(app->romPath, &rom_data, &rom_size, RG_FILE_ALIGN_64KB))
+    {
+        RG_PANIC("ROM load failed!");
+    }
 
     RG_LOGI("load_cartridge(%p, %d)\n", rom_data, rom_size);
     load_cartridge(rom_data, rom_size);
@@ -283,19 +256,19 @@ void app_main(void)
         rg_emu_load_state(app->saveSlot);
     }
 
+    rg_system_set_tick_rate(60);
+    app->frameskip = 3;
+
     extern unsigned char gwenesis_vdp_regs[0x20];
     extern unsigned int gwenesis_vdp_status;
     extern unsigned short CRAM565[256];
     extern unsigned int screen_width, screen_height;
     extern int hint_pending;
 
-    unsigned int prev_screen_height = 0, prev_screen_width = 0;
-
     uint32_t keymap[8] = {RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT, RG_KEY_A, RG_KEY_B, RG_KEY_SELECT, RG_KEY_START};
     uint32_t joystick = 0, joystick_old;
-    uint32_t frames = 0;
 
-    RG_LOGI("rg_display_set_source_format()\n");
+    int skipFrames = 0;
 
     RG_LOGI("emulation loop\n");
     while (true)
@@ -322,7 +295,8 @@ void app_main(void)
         }
 
         int64_t startTime = rg_system_timer();
-        bool drawFrame = (frames++ % frameskip) == 0;
+        bool drawFrame = skipFrames == 0;
+        bool slowFrame = false;
 
         int lines_per_frame = REG1_PAL ? LINES_PER_FRAME_PAL : LINES_PER_FRAME_NTSC;
         int hint_counter = gwenesis_vdp_regs[10];
@@ -330,14 +304,7 @@ void app_main(void)
         screen_width = REG12_MODE_H40 ? 320 : 256;
         screen_height = REG1_PAL ? 240 : 224;
 
-        if (screen_width != prev_screen_width || prev_screen_height != screen_height)
-        {
-            rg_display_set_source_format(screen_width, screen_height, 0, 0, 320, RG_PIXEL_PAL565_BE);
-            prev_screen_width = screen_width;
-            prev_screen_height = screen_height;
-        }
-
-        gwenesis_vdp_set_buffer(currentUpdate->buffer);
+        gwenesis_vdp_set_buffer(currentUpdate->data);
         gwenesis_vdp_render_config();
 
         /* Reset the difference clocks and audio index */
@@ -423,16 +390,32 @@ void app_main(void)
         {
             for (int i = 0; i < 256; ++i)
                 currentUpdate->palette[i] = (CRAM565[i] << 8) | (CRAM565[i] >> 8);
-            // rg_video_update_t *previousUpdate = &updates[currentUpdate == &updates[0]];
-            rg_display_queue_update(currentUpdate, NULL);
-            // currentUpdate = previousUpdate;
+            slowFrame = !rg_display_sync(false);
+            currentUpdate->width = screen_width;
+            currentUpdate->height = screen_height;
+            rg_display_submit(currentUpdate, 0);
         }
 
-        int elapsed = rg_system_timer() - startTime;
-        rg_system_tick(elapsed);
+        rg_system_tick(rg_system_timer() - startTime);
 
         if (yfm_enabled || z80_enabled) {
+            // TODO: Mix in gwenesis_sn76489_buffer
             rg_audio_submit((void *)gwenesis_ym2612_buffer, AUDIO_BUFFER_LENGTH >> 1);
+        }
+
+        if (skipFrames == 0)
+        {
+            int elapsed = rg_system_timer() - startTime;
+            if (app->frameskip > 0)
+                skipFrames = app->frameskip;
+            else if (elapsed > app->frameTime + 1500) // Allow some jitter
+                skipFrames = 1; // (elapsed / frameTime)
+            else if (drawFrame && slowFrame)
+                skipFrames = 1;
+        }
+        else if (skipFrames > 0)
+        {
+            skipFrames--;
         }
     }
 }

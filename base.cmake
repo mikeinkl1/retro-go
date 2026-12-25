@@ -1,36 +1,31 @@
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/components")
-if (DEFINED "RG_TARGET_ESPLAY_S3")
-    message("SDKCONFIG_DEFAULTS: ${CMAKE_CURRENT_LIST_DIR}/baseS3.sdkconfig")
-    set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/baseS3.sdkconfig")
-else()
-    message("SDKCONFIG_DEFAULTS: ${CMAKE_CURRENT_LIST_DIR}/base.sdkconfig")
-    set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/base.sdkconfig")
-endif ()
 
 macro(rg_setup_compile_options)
-    set(RG_TARGET "RG_TARGET_$ENV{RG_BUILD_TARGET}")
-    message("Target: ${RG_TARGET}")
-
     component_compile_options(
-        -DRG_REPLACE_PRINTF_FUNCTIONS
-        -D${RG_TARGET}
-        -DRETRO_GO
+        -D${RG_BUILD_TARGET}=1
+        -DRETRO_GO=1
+        -fjump-tables -ftree-switch-conversion
         ${ARGV}
     )
 
-    if(NOT ";${ARGV};" MATCHES ";-O[0123gs];")
-        # Only default to -O3 if not specified by the app
-        component_compile_options(-O3)
+    # The PSRAM cache bug is responsible for many subtile bugs and crashes. The workaround has a
+    # significant performance impact but the alternative is instability... Enabling the fix here
+    # instead of sdkconfig prevents the new libc and wifi from being linked in which increases
+    # size and reduces performance further. It's not entirely safe but retro-go has been built
+    # with the workaround fully disabled for years, so clearly this compromise should be "fine".
+    # memw seems to have the least impact both in terms of size and performance
+    if(IDF_TARGET STREQUAL "esp32")
+        component_compile_options(-mfix-esp32-psram-cache-issue -mfix-esp32-psram-cache-strategy=memw)
     endif()
 
-    if($ENV{RG_ENABLE_NETPLAY})
+    if(RG_ENABLE_NETPLAY)
         component_compile_options(-DRG_ENABLE_NETWORKING -DRG_ENABLE_NETPLAY)
-    elseif($ENV{RG_ENABLE_NETWORKING})
+    elseif(RG_ENABLE_NETWORKING)
         component_compile_options(-DRG_ENABLE_NETWORKING)
     endif()
 
-    if($ENV{RG_ENABLE_PROFILING})
+    if(RG_ENABLE_PROFILING)
         # Still debating whether -fno-inline is necessary or not...
         component_compile_options(-DRG_ENABLE_PROFILING -finstrument-functions)
     endif()
