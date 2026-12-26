@@ -349,7 +349,7 @@ void setup() {
   M5.Lcd.setTextColor(getColor(230,230,200));
   M5.Lcd.setTextSize(2);  
   M5.Lcd.setCursor(50,30); M5.Lcd.print("Arduino Mega Chess");
-  M5.Lcd.setCursor(88,50); M5.Lcd.print("for M5Stack");
+  M5.Lcd.setCursor(106,50); M5.Lcd.print("for ESP32");
   M5.Lcd.setTextColor(CGRAY);
   M5.Lcd.setCursor(62,70); M5.Lcd.print("by Sergey Urusov");
   M5.Lcd.setTextSize(1);  
@@ -1083,8 +1083,8 @@ uint16_t color=getColor(200,200,180);
   M5.Lcd.setTextColor(getColor(160,160,140),CDARK);    
   M5.Lcd.setCursor(241,2);    
   M5.Lcd.print(" ArduinoMega"); 
-  M5.Lcd.setCursor(240,14);    
-  M5.Lcd.print("Chess M5Stack");   
+  M5.Lcd.setCursor(246,14);    
+  M5.Lcd.print("Chess ESP32");   
   int i=1; int y=27;  
   int cur=(cur_step+1)/2; //   
   int lim_step=cur_step;         
