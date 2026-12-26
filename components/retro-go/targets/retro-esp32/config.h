@@ -55,7 +55,7 @@
     {RG_KEY_SELECT, .num = GPIO_NUM_27, .pullup = 1, .level = 0},\
     {RG_KEY_START,  .num = GPIO_NUM_39, .pullup = 0, .level = 0},\
     {RG_KEY_MENU,   .num = GPIO_NUM_13, .pullup = 1, .level = 0},\
-    {RG_KEY_OPTION, .num = GPIO_NUM_0,  .pullup = 0, .level = 0},\
+    {RG_KEY_OPTION, .num = GPIO_NUM_0,  .pullup = 1, .level = 0},\
     {RG_KEY_A,      .num = GPIO_NUM_32, .pullup = 1, .level = 0},\
     {RG_KEY_B,      .num = GPIO_NUM_33, .pullup = 1, .level = 0},\
 }
